@@ -183,6 +183,8 @@ final class AppSettings {
     private static let terminalPaddingKey = "zzuu-ssh.terminalPadding"
     private static let customFontNameKey = "zzuu-ssh.terminalFontName"
     private static let anonymizeScreenshotsKey = "zzuu-ssh.anonymizeScreenshots"
+    /// 远端剪贴板（OSC 52）：默认关（第 3 轮审计 S-01/S-02）。
+    private static let allowRemoteClipboardKey = "zzuu-ssh.allowRemoteClipboard"
 
     /// 终端字号，默认 14，范围 10...24
     var fontSize: Double {
@@ -294,11 +296,20 @@ final class AppSettings {
     }
 
     /// 截图匿名化（U28）：开时 App 内分享终端内容/截图文本把主机名、
-    /// 用户名替换成 ***。默认关。
+    /// 用户名替换成 ***。默认开（第 3 轮审计 S-10：录制文件是明文，
+    /// 输出里常带令牌/连接串，分享前默认先匿名化一次）。
     /// 限制：系统截屏（电源键+音量键）拦截不到，只能处理 App 内分享流程，
-    /// 见 ScreenshotAnonymizer 的注释。
+    /// 见 ScreenshotAnonymizer 的注释；且只替换主机名/用户名，
+    /// 输出里的令牌/API 密钥仍会原样分享，分享前请自行检查。
     var anonymizeScreenshots: Bool {
         didSet { UserDefaults.standard.set(anonymizeScreenshots, forKey: Self.anonymizeScreenshotsKey) }
+    }
+
+    /// 远端剪贴板（OSC 52）：开时连接的服务器可通过 OSC 52 读写本机剪贴板；
+    /// 关时远端既读不到也写不进。默认关（第 3 轮审计 S-01/S-02：远端静默读
+    /// 剪贴板可偷走密码/令牌，是高危；写剪贴板也可能被利用来投毒）。
+    var allowRemoteClipboard: Bool {
+        didSet { UserDefaults.standard.set(allowRemoteClipboard, forKey: Self.allowRemoteClipboardKey) }
     }
 
     init() {
@@ -337,7 +348,11 @@ final class AppSettings {
         let savedPadding = UserDefaults.standard.double(forKey: Self.terminalPaddingKey)
         self.terminalPadding = min(16, max(0, savedPadding))
         self.customFontName = UserDefaults.standard.string(forKey: Self.customFontNameKey) ?? ""
-        self.anonymizeScreenshots = UserDefaults.standard.bool(forKey: Self.anonymizeScreenshotsKey)
+        // 第 3 轮审计 S-10：默认开。bool(forKey:) 取不到返回 false，
+        // 区分不了“没存过”和“显式关”，这里用 object(forKey:) 判：
+        // 没存过 → 默认开；存过 → 按存的值来。
+        self.anonymizeScreenshots = UserDefaults.standard.object(forKey: Self.anonymizeScreenshotsKey) as? Bool ?? true
+        self.allowRemoteClipboard = UserDefaults.standard.bool(forKey: Self.allowRemoteClipboardKey)
     }
 
     /// 映射到 SwiftUI .colorScheme：跟随系统时为 nil

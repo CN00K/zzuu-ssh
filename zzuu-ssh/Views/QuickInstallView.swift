@@ -11,12 +11,22 @@ import SwiftUI
 struct QuickInstallView: View {
     let server: Server
 
+    @Environment(ServerStore.self) private var store
+
     @State private var snapshot: EnvironmentSnapshot?
     @State private var selectedTarget: QuickInstallTarget?
     @State private var showConfirm = false
     @State private var isInstalling = false
+    /// (第 12 轮 R12-N10) 进行中的安装 Task 句柄：以前是无结构 Task、句柄没存，
+    /// 安装中没有取消按钮、离页也不停，断网时干等 exec 默认 600 秒。
+    @State private var installTask: Task<Void, Never>?
     @State private var outputLog = ""
     @State private var resultMessage: String?
+    /// 第 5 轮 U-17：空态“去检测”的本页版——在详情页跑检测要退出本页，
+    /// 这里直接跑一次（与 ServerDetailView.refreshEnvironment 同款，
+    /// 结果写回 Server 并落盘）。
+    @State private var isDetecting = false
+    @State private var detectError: String?
 
     private var packageManager: PackageManager? {
         snapshot?.packageManager
@@ -58,7 +68,7 @@ struct QuickInstallView: View {
         }
         .alert("确认安装", isPresented: $showConfirm) {
             Button("开始安装", role: .destructive) {
-                Task { await runInstall() }
+                installTask = Task { await runInstall() }
             }
             Button("取消", role: .cancel) {}
         } message: {
@@ -83,9 +93,25 @@ struct QuickInstallView: View {
                     Text("无法识别这台服务器的发行版（\(snapshot.os ?? "未知")），不能确定安装命令。请回详情页点“重新检测”刷新环境。")
                         .font(.subheadline)
                         .foregroundStyle(Color.mistDanger)
+                    Button(isDetecting ? "检测中…" : "重新检测") {
+                        Task { await refreshEnvironment() }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isDetecting)
                 }
             } else {
                 Text("还没有这台服务器的环境检测结果。请回详情页先做一次环境检测，再回来安装。")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.mistDanger)
+                Button(isDetecting ? "检测中…" : "在本页检测") {
+                    Task { await refreshEnvironment() }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.mistAccent)
+                .disabled(isDetecting)
+            }
+            if let detectError {
+                Text(detectError)
                     .font(.subheadline)
                     .foregroundStyle(Color.mistDanger)
             }
@@ -170,6 +196,14 @@ struct QuickInstallView: View {
                 Spacer()
                 if isInstalling {
                     ProgressView()
+                    // (第 12 轮 R12-N10) 取消安装：调存下来的 Task 句柄，
+                    // exec 的 TaskGroup 会关 client 终结流（R8 H-01 的机制），
+                    // 不另起一套关 client 的逻辑。离页不自动取消：本页是
+                    // NavigationLink 推入的，推更深的页面也会触发 onDisappear，
+                    // 那样会误杀用户没想停的安装；想停就点这里。
+                    Button("取消安装") { installTask?.cancel() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                 }
             }
             ScrollView {
@@ -186,13 +220,35 @@ struct QuickInstallView: View {
 
     // MARK: - 执行
 
+    /// 环境检测：跑一次，写回 Server.environmentSnapshotJSON +
+    /// environmentUpdatedAt 并落盘（与 ServerDetailView.refreshEnvironment
+    /// 同款，第 5 轮 U-17 空态的“在本页检测”入口）。
+    private func refreshEnvironment() async {
+        guard !isDetecting else { return }
+        isDetecting = true
+        detectError = nil
+        defer { isDetecting = false }
+        do {
+            let detected = try await EnvironmentDetector.detect(server: server)
+            snapshot = detected
+            server.environmentSnapshotJSON = detected.encode()
+            server.environmentUpdatedAt = Date()
+            store.update(server: server)
+        } catch {
+            detectError = error.localizedDescription
+        }
+    }
+
     private func runInstall() async {
         guard let target = selectedTarget, let manager = packageManager,
               !isInstalling else { return }
         isInstalling = true
         outputLog = ""
         resultMessage = nil
-        defer { isInstalling = false }
+        defer {
+            isInstalling = false
+            installTask = nil
+        }
         // 流式输出：字节先进 StreamingOutputBuffer（后台线程安全），
         // 主线程任务每 0.3 秒读快照刷 UI；装完停掉轮询、最后以完整 output 为准。
         let buffer = StreamingOutputBuffer()
@@ -227,6 +283,10 @@ struct QuickInstallView: View {
                 resultMessage = "\(target.label) 安装失败（退出码 \(exitCode)），请看输出里的错误原文。"
                 ActivityLogStore.shared.append(serverID: server.id, action: "安装 \(target.label)（失败，退出码 \(exitCode)）")
             }
+        } catch is CancellationError {
+            // (第 12 轮 R12-N10) 点“取消安装”走这里：不是失败，别写失败文案。
+            resultMessage = "已取消安装。"
+            ActivityLogStore.shared.append(serverID: server.id, action: "安装 \(target.label)（已取消）")
         } catch {
             resultMessage = "\(target.label) 安装失败：\(error.localizedDescription)"
             ActivityLogStore.shared.append(serverID: server.id, action: "安装 \(target.label)（失败：\(error.localizedDescription)）")

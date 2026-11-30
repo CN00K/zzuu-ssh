@@ -3,7 +3,8 @@
 //  一次 exec 跑一条组合命令（top + free + /proc/meminfo + df），
 //  三段输出按标记切开、分别解析；解析失败的段只记“未知”，不抛错、不崩。
 //  exec 与解析都在后台线程（exec 走 NIO event loop；解析走 Task.detached），
-//  主线程只收结果写 UI。轮询 10 秒一次，详情页打开时开始、离开时停掉。
+//  主线程只收结果写 UI。轮询基础 10 秒一次（失败退避、低电量放宽，
+//  第 9 轮 H-01 + L-01），详情页打开时开始、离开时停掉；切后台也停（H-02）。
 
 import Foundation
 
@@ -28,13 +29,16 @@ struct ServerStatus: Equatable {
 
     var memoryPercent: Double? {
         guard let used = memoryUsedMB, let total = memoryTotalMB, total > 0 else { return nil }
-        return used / total * 100
+        // (第 8 轮 L-02) 夹到 0...100：远端输出异常（如 MemAvailable >
+        // MemTotal 时已用为负）时不把负数/超 100 的值送进告警判断；
+        // 与 parseCPU 同款处理（CPU 早就夹了，内存/磁盘之前没夹）。
+        return max(0, min(100, used / total * 100))
     }
 
     var diskPercentComputed: Double? {
-        if let diskPercent { return diskPercent }
+        if let diskPercent { return max(0, min(100, diskPercent)) }
         guard let used = diskUsedGB, let total = diskTotalGB, total > 0 else { return nil }
-        return used / total * 100
+        return max(0, min(100, used / total * 100))
     }
 }
 
@@ -57,48 +61,147 @@ final class ServerStatusService {
     /// 轮询间隔（秒）：v3 定 10 秒，别改密。
     static let pollIntervalSeconds: UInt64 = 10
 
+    /// 前台轮询的单次超时（秒，第 9 轮 H-01）：以前走 exec 默认 600 秒，
+    /// 死服务器挂起时单路卡 600 秒、循环串行、整张卡无新快照；30 秒是
+    /// 折中值（慢服务器实测后可再调，需真机验证）。后台路径另传 10 秒
+    /// （M-04），QuickInstall / Tmux / 进程列表等长命令不走轮询，
+    /// 仍用 exec 默认 600 秒，不动。
+    static let foregroundTimeoutSeconds: Int64 = 30
+
+    /// 连续失败次数（第 9 轮 H-01）：成功一次清零；只影响本实例的
+    /// 睡眠间隔，不进持久化。
+    private var consecutiveFailures = 0
+
+    /// 当前轮询间隔（秒，第 9 轮 H-01 + L-01）：连续失败退避
+    /// 10 → 30 → 60 秒封顶；低电量模式下不低于 30 秒。
+    private var currentPollIntervalSeconds: UInt64 {
+        let backoff: UInt64
+        switch consecutiveFailures {
+        case 0: backoff = Self.pollIntervalSeconds
+        case 1: backoff = 30
+        default: backoff = 60
+        }
+        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+            return max(backoff, 30)
+        }
+        return backoff
+    }
+
+    /// 跨实例共享的快照缓存（第 9 轮 M-01 的最小绕法）：详情页与卡片墙
+    /// 各有一个 ServerStatusService，同一台服务器会被两路同时查；后到的
+    /// 一路直接用 10 秒内的快照，不再发一次 exec。只在 @MainActor 上读写
+    /// （本服务是 @MainActor），无锁。真正的共享轮询中心（订阅计数、
+    /// 连接复用）是结构性改动，延期——缓存只消灭重复的 exec，不改生命周期。
+    private static var sharedSnapshotCache: [UUID: ServerStatus] = [:]
+
+    /// 删服务器时清掉该台的缓存条目（ServerStore.delete 调），否则
+    /// 同 id 的条目永久留在静态字典里。
+    static func dropCachedSnapshot(for serverID: UUID) {
+        sharedSnapshotCache.removeValue(forKey: serverID)
+    }
+
     init() {}
 
+    /// 轮询代次：每次 startPolling/stopPolling 加 1；在途的旧 fetch
+    /// 返回后先核对代次，过期了就丢弃结果，不写 status（第 4 轮审计 C-04：
+    /// stopPolling 只 cancel 句柄，正在跑的 exec 停不掉，重进会跑起两路
+    /// 轮询，旧快照盖新快照；旧路 defer 清 isLoading 也会在新路仍在拉取
+    /// 时把 loading 熄掉）。
+    private var pollGeneration = 0
+
     /// 拉一次（不轮询）。抛错时 errorMessage 置中文原因，status 保持上一次的值。
-    func fetchOnce(server: Server) async {
+    /// forceRefresh（第 9 轮 M-01）：后台路径传 true——后台查的是“现在是否超标”，
+    /// 不能拿前台 10 秒内的缓存快照当本次结果；前台轮询默认 false，走缓存去重。
+    func fetchOnce(server: Server, timeoutSeconds: Int64? = nil, forceRefresh: Bool = false) async {
+        await fetchOnce(server: server, generation: pollGeneration, timeoutSeconds: timeoutSeconds, forceRefresh: forceRefresh)
+    }
+
+    private func fetchOnce(server: Server, generation: Int, timeoutSeconds: Int64? = nil, forceRefresh: Bool = false) async {
         if status == nil { isLoading = true }
-        defer { isLoading = false }
+        defer { if generation == pollGeneration { isLoading = false } }
+        // (第 9 轮 M-01) 缓存命中：10 秒内的快照直接用，不发 exec；缓存命中
+        // 本身就是“10 秒内刚连通过”的证据，退避计数清零（H-01），reachable
+        // 也按成功写（只在值变了时写，L-03）。
+        if !forceRefresh, let cached = Self.sharedSnapshotCache[server.id],
+           Date().timeIntervalSince(cached.updatedAt) < Double(Self.pollIntervalSeconds) {
+            guard generation == pollGeneration else { return }
+            status = cached
+            errorMessage = nil
+            consecutiveFailures = 0
+            if server.lastKnownReachable != true { server.lastKnownReachable = true }
+            return
+        }
         do {
             let (output, _) = try await SSHConnectionManager.shared.exec(
                 server: server,
-                command: Self.statusCommand
+                command: Self.statusCommand,
+                timeoutSeconds: timeoutSeconds
             )
             // 解析放后台线程（.utility），输出只有几 KB，但规矩照做。
             let parsed = await Task.detached(priority: .utility) {
                 Self.parse(output: output)
             }.value
+            // 旧代的 fetch 回来了：丢弃，不写 status（C-04）。
+            guard generation == pollGeneration else { return }
+            // (第 9 轮 M-01) 成功即写缓存，供另一路（详情页/卡片墙）去重。
+            Self.sharedSnapshotCache[server.id] = parsed
             status = parsed
             errorMessage = nil
+            // (第 9 轮 H-01) 成功一次退避清零。
+            consecutiveFailures = 0
+            // (第 8 轮 M-01) 轮询成功即在线：以前 fetchOnce 从不更新
+            // lastKnownReachable，它只由终端连接写——一台服务器只要曾经
+            // 终端连通过一次，reachable 就永远是 true，哪怕之后轮询失败
+            // 几小时；反之从没开过终端的服务器，轮询成功再多次，列表状态点
+            // 与小组件也一直显示不可达。只写内存字段、不 save：10 秒一次
+            // 的轮询不值得每次落盘，下次轮询会重新写；终端连接的
+            // touchConnected 仍负责持久化。
+            // (第 9 轮 L-03) 只在值变了时写：以前每 10 秒写一次，@Model
+            // 属性的写会脏标记 ModelContext，顺带触发列表行观察刷新；
+            // 同值重写没有意义。
+            if server.lastKnownReachable != true { server.lastKnownReachable = true }
         } catch {
             // 连不上 / 超时：保留上一次快照，只报错，不崩。
+            guard generation == pollGeneration else { return }
             errorMessage = error.localizedDescription
+            // (第 9 轮 H-01) 本代失败才计退避：旧代的失败到不了这里（C-04）。
+            consecutiveFailures += 1
+            // (第 8 轮 M-01) 同上：轮询失败即本次不可达，状态点与小组件
+            // 跟着变灰；只写内存，不 save。
+            // (第 9 轮 L-03) 只在值变了时写，见上面。
+            if server.lastKnownReachable != false { server.lastKnownReachable = false }
         }
     }
 
-    /// 开始轮询：先拉一次，之后每 10 秒拉一次。重复调用不重复起任务。
+    /// 开始轮询：先拉一次，之后按当前间隔拉一次（基础 10 秒，失败退避、
+    /// 低电量放宽，第 9 轮 H-01 + L-01）。重复调用不重复起任务。
     /// 轮询 Task 只弱持有 self：调用方（详情页 / 卡片）离开时调 stopPolling；
     /// 万一没调，self 释放后下一轮循环条件即失败、任务自己退出，不会
     /// 一直拿着已释放的服务轮询下去。
     func startPolling(server: Server) {
         guard pollTask == nil else { return }
+        pollGeneration += 1
+        let generation = pollGeneration
         pollTask = Task { [weak self] @MainActor in
             while let self, !Task.isCancelled {
-                await self.fetchOnce(server: server)
-                try? await Task.sleep(nanoseconds: Self.pollIntervalSeconds * 1_000_000_000)
+                // (第 9 轮 H-01) 前台轮询显式传短超时：建连+执行总计 30 秒，
+                // 不再是 exec 默认 600 秒（第 8 轮 H-01 的总计语义不变）。
+                await self.fetchOnce(server: server, generation: generation, timeoutSeconds: Self.foregroundTimeoutSeconds)
+                // 间隔每轮重算：低电量模式中途打开/关闭、失败计数变化
+                // 都会在下一轮生效。
+                try? await Task.sleep(nanoseconds: self.currentPollIntervalSeconds * 1_000_000_000)
             }
         }
     }
 
     /// 停掉轮询（详情页离开时调）。正在跑的一次 exec 不强制中断，
-    /// 等它自己回来（exec 最长 600 秒超时兜底，见 SSHConnectionManager）。
+    /// 等它自己回来（前台轮询 30 秒超时兜底，后台 10 秒；exec 默认
+    /// 600 秒只留给长命令）。代次加 1：在途的旧 fetch 回来后代次对不上，
+    /// 丢弃结果（C-04）。
     func stopPolling() {
         pollTask?.cancel()
         pollTask = nil
+        pollGeneration += 1
     }
 
     // MARK: - 命令与解析（纯函数，可单测）
@@ -185,16 +288,25 @@ final class ServerStatusService {
     private static func parseCPU(_ text: String) -> Double? {
         for line in text.components(separatedBy: "\n") {
             guard line.lowercased().contains("cpu") else { continue }
-            // 逗号切段，找含 "id"（即 idle）的那段，取其中的数字。
-            for part in line.components(separatedBy: ",") {
-                guard part.contains("id") else { continue }
-                if let idle = firstNumber(in: part) {
-                    return max(0, min(100, 100 - idle))
+            // procps 格式（有逗号）：“Cpu(s): 12.0 us, 3.0 sy, 80.0 id, …”——
+            // 按逗号切段，只认 token 里有 "id" / "idle" 整个词的那段。
+            // 旧写法只认子串 "id"，BusyBox 单行（无逗号）整行就是一段，
+            // "idle" 里含 "id"，取到的却是第一个数字（usr%），CPU 会虚高
+            // （如 usr 12% 误报 88%，第 2 轮审计 #3）。
+            let parts = line.components(separatedBy: ",")
+            if parts.count > 1 {
+                for part in parts {
+                    let tokens = part.split(separator: " ", omittingEmptySubsequences: true)
+                    guard tokens.contains(where: { $0 == "id" || $0 == "idle" }) else { continue }
+                    if let idle = firstNumber(in: part) {
+                        return max(0, min(100, 100 - idle))
+                    }
                 }
             }
-            // BusyBox 格式没有逗号：整行找 "idle" 前面的数字。
+            // BusyBox 格式没有逗号：“CPU: 12% usr 3% sys 0% nic 80% idle …”——
+            // 取 "idle" 前面的最后一个数字（80），不是第一个（12）。
             if let range = line.range(of: "idle") {
-                if let idle = firstNumber(in: String(line[..<range.lowerBound])) {
+                if let idle = lastNumber(in: String(line[..<range.lowerBound])) {
                     return max(0, min(100, 100 - idle))
                 }
             }
@@ -203,11 +315,14 @@ final class ServerStatusService {
     }
 
     /// `free -m` 的 `Mem:` 行：total used（单位 MB）。
+    /// (第 8 轮 L-02) 非有限数（nan / inf）按“读不到”处理：Double("nan")
+    /// 在 Swift 里是合法结果，不拦就会一路算出负数/NaN 的使用率。
     private static func parseFree(_ text: String) -> (Double?, Double?) {
         for line in text.components(separatedBy: "\n") {
             let fields = line.split(separator: " ", omittingEmptySubsequences: true)
             guard fields.first == "Mem:", fields.count >= 3,
-                  let total = Double(fields[1]), let used = Double(fields[2]) else { continue }
+                  let total = Double(fields[1]), total.isFinite,
+                  let used = Double(fields[2]), used.isFinite else { continue }
             return (used, total)
         }
         return (nil, nil)
@@ -223,7 +338,9 @@ final class ServerStatusService {
             if fields[0] == "MemTotal:", totalKB = Double(fields[1])
             if fields[0] == "MemAvailable:", availableKB = Double(fields[1])
         }
-        guard let total = totalKB, let available = availableKB else { return (nil, nil) }
+        // (第 8 轮 L-02) 非有限数按“读不到”处理（同 parseFree）。
+        guard let total = totalKB, total.isFinite,
+              let available = availableKB, available.isFinite else { return (nil, nil) }
         return ((total - available) / 1024, total / 1024)
     }
 
@@ -234,8 +351,12 @@ final class ServerStatusService {
             let fields = line.split(separator: " ", omittingEmptySubsequences: true)
             // Filesystem 1K-blocks Used Available Use% Mounted on
             guard fields.count >= 6, fields[0] != "Filesystem",
-                  let totalKB = Double(fields[1]), let usedKB = Double(fields[2]) else { continue }
-            let percent = Double(fields[4].replacingOccurrences(of: "%", with: ""))
+                  let totalKB = Double(fields[1]), totalKB.isFinite,
+                  let usedKB = Double(fields[2]), usedKB.isFinite else { continue }
+            // (第 8 轮 L-02) Use% 非有限（nan/inf）时按“读不到”处理，
+            // 别让 NaN 流进 diskPercentComputed——NaN 比较全为假，告警会
+            // 静默不触发也不恢复。
+            let percent = Double(fields[4].replacingOccurrences(of: "%", with: "")).flatMap { $0.isFinite ? $0 : nil }
             return (usedKB / 1024 / 1024, totalKB / 1024 / 1024, percent)
         }
         return (nil, nil, nil)
@@ -255,5 +376,29 @@ final class ServerStatusService {
         }
         guard foundDigit else { return nil }
         return Double(current)
+    }
+
+    /// 一段文字里的最后一个数字（整数或小数），如 "12% usr 80% " → 80。
+    /// BusyBox 的 CPU 行用：idle 前面有 usr/sys/nic 好几个数，要最后一个。
+    private static func lastNumber(in text: String) -> Double? {
+        var last: Double?
+        var current = ""
+        var foundDigit = false
+        func flush() {
+            guard foundDigit, let value = Double(current) else { return }
+            last = value
+        }
+        for ch in text {
+            if ch.isNumber || ch == "." {
+                current.append(ch)
+                if ch.isNumber { foundDigit = true }
+            } else if foundDigit {
+                flush()
+                current = ""
+                foundDigit = false
+            }
+        }
+        flush()
+        return last
     }
 }

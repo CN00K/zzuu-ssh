@@ -28,6 +28,9 @@ struct AddServerView: View {
 
     @State private var showKeyImporter = false
     @State private var errorMessage: String?
+    /// 第 5 轮审计 U-07：numberPad 没有 Return 键，端口输完收不起键盘；
+    /// 键盘工具栏放一个“完成”按钮，焦点收起即收键盘。
+    @FocusState private var portFocused: Bool
 
     private static let newGroupOption = "__new_group__"
 
@@ -63,6 +66,7 @@ struct AddServerView: View {
                         .keyboardType(.URL)
                     TextField("端口", text: $portText)
                         .keyboardType(.numberPad)
+                        .focused($portFocused)
                     TextField("用户名", text: $username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -159,6 +163,11 @@ struct AddServerView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") { save() }
                 }
+                // 第 5 轮 U-07：numberPad 收起入口（只在端口字段聚焦时出现）。
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { portFocused = false }
+                }
             }
             .fileImporter(
                 isPresented: $showKeyImporter,
@@ -207,7 +216,12 @@ struct AddServerView: View {
     }
 
     private func save() {
-        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        // (第 19 轮 N02) 方括号 IPv6 剥括号再入库：App 内约定入库的 host 是裸 IPv6
+        //（快连栏同款）；否则 GeoIP 的 parseIPv6 认不出、按 .notFound 封存 30 天。
+        if trimmedHost.hasPrefix("[") && trimmedHost.hasSuffix("]") && trimmedHost.count >= 2 {
+            trimmedHost = String(trimmedHost.dropFirst().dropLast())
+        }
         let trimmedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedHost.isEmpty else {
             errorMessage = "主机不能为空。"
@@ -234,6 +248,26 @@ struct AddServerView: View {
         let finalName = displayName.isEmpty ? trimmedHost : displayName
 
         if let server = editingServer {
+            // 第 3 轮审计 S-04：Keychain 先写、再落库。写失败就报错、
+            // 不关闭本页，也不改服务器记录（全有或全无）；以前 try? 悄悄
+            // 吞掉写失败，用户看到“已保存”但密码其实没存进去，下次连接
+            // 报 noCredentials。编辑时留空表示不改：只在填了内容时写 Keychain。
+            if !password.isEmpty {
+                do {
+                    try KeychainStore.shared.savePassword(password, for: server.id)
+                } catch {
+                    errorMessage = "密码保存失败：\(error.localizedDescription)"
+                    return
+                }
+            }
+            if !privateKeyPEM.isEmpty {
+                do {
+                    try KeychainStore.shared.savePrivateKeyPEM(privateKeyPEM, for: server.id)
+                } catch {
+                    errorMessage = "私钥保存失败：\(error.localizedDescription)"
+                    return
+                }
+            }
             server.name = finalName
             server.host = trimmedHost
             server.port = port
@@ -242,16 +276,6 @@ struct AddServerView: View {
             server.authMethod = authMethod
             server.colorTag = colorTag.rawValue
             store.update(server: server)
-            // 编辑时留空表示不改：只在填了内容时写 Keychain。
-            if !password.isEmpty {
-                // 顺带修 v1 遗留问题：KeychainStore 只接受 UUID（for: server.id），
-                // 原先 `for: server` 编译不过；savePassword 会抛错，这里 try? 即可，
-                // 写失败不挡保存（见汇报）。
-                try? KeychainStore.shared.savePassword(password, for: server.id)
-            }
-            if !privateKeyPEM.isEmpty {
-                try? KeychainStore.shared.savePrivateKeyPEM(privateKeyPEM, for: server.id)
-            }
         } else {
             // 注意：Server 初始化器签名以 Models/Server.swift 为准，
             // 这里按约定字段（name/host/port/username/group/authMethod）构造。
@@ -264,13 +288,25 @@ struct AddServerView: View {
                 authMethod: authMethod,
                 colorTag: colorTag.rawValue
             )
-            store.add(server: server)
+            // 第 3 轮审计 S-04：Keychain 先写、再入库（同编辑路径），
+            // 写失败就报错、不关闭本页，服务器也不入库。
             if !password.isEmpty {
-                try? KeychainStore.shared.savePassword(password, for: server.id)
+                do {
+                    try KeychainStore.shared.savePassword(password, for: server.id)
+                } catch {
+                    errorMessage = "密码保存失败：\(error.localizedDescription)"
+                    return
+                }
             }
             if !privateKeyPEM.isEmpty {
-                try? KeychainStore.shared.savePrivateKeyPEM(privateKeyPEM, for: server.id)
+                do {
+                    try KeychainStore.shared.savePrivateKeyPEM(privateKeyPEM, for: server.id)
+                } catch {
+                    errorMessage = "私钥保存失败：\(error.localizedDescription)"
+                    return
+                }
             }
+            store.add(server: server)
         }
         dismiss()
     }

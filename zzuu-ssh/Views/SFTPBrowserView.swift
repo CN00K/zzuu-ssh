@@ -35,9 +35,16 @@ struct SFTPBrowserView: View {
     @State private var entries: [SFTPEntry] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
+    /// (第 12 轮 R12-N11) 落盘失败时留下的临时文件（第 10 轮 N-05 特意不删，
+    /// 但原来没有任何找回入口，文件实际上还是丢了）：记下来给错误屏里的
+    /// “重试移到 Documents”按钮用；移成功或重新加载时清掉。
+    @State private var failedMove: (tempURL: URL, fileName: String)?
 
-    @State private var pendingHostKey: (fingerprint: String, keyString: String)?
-    @State private var pendingMismatch: (oldFingerprint: String, newFingerprint: String, newKeyString: String)?
+    // (第 8 轮 M-04) host/port 是 openAndLoad 失败时拍的快照（同 ServerListView
+    // 的做法）：确认框开着时服务器可能在另一入口被改了地址，保存时必须用
+    // 失败当时的值，不能用 server 的当前值。
+    @State private var pendingHostKey: (host: String, port: Int, fingerprint: String, keyString: String)?
+    @State private var pendingMismatch: (host: String, port: Int, oldFingerprint: String, newFingerprint: String, newKeyString: String)?
     @State private var showUploadImporter = false
     @State private var shareItem: ShareItem?
     @State private var renamingEntry: SFTPEntry?
@@ -49,11 +56,19 @@ struct SFTPBrowserView: View {
 
     /// 传输队列：本页持有唯一实例，队列页共用它；只放内存，不持久化。
     @State private var transferQueue = TransferQueue()
+    /// “下载到本地”的轮询 Task（第 10 轮 N-05）：按队列任务 id 存，
+    /// onDisappear 时取消；以前是无结构 Task，离页后继续轮询到任务
+    /// 结束或 1 小时兜底。
+    @State private var downloadPollTasks: [UUID: Task<Void, Never>] = [:]
     @State private var showQueue = false
     @State private var previewEntry: SFTPEntry?
     @State private var editEntry: SFTPEntry?
     @State private var searchText = ""
     @State private var sortOption: SFTPSortOption = .name
+    /// 第 5 轮审计 U-04：排序结果缓存，只在 entries / searchText /
+    /// sortOption 变化时重算——之前是计算属性，每次 body 求值都全量
+    /// 过滤 + 排序，传输进度每 tick 都附带一次全目录重排。
+    @State private var cachedFilteredSortedEntries: [SFTPEntry] = []
     @State private var displayMode: SFTPDisplayMode = .list
     @State private var editMode: EditMode = .inactive
     @State private var selection: Set<String> = []
@@ -86,12 +101,19 @@ struct SFTPBrowserView: View {
     fileprivate static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        // (第 12 轮 R12-N05) 固定格式加 en_US_POSIX（与 R11-N08 同款）：
+        // 默认 locale 下非拉丁数字会进显示。
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         return formatter
     }()
 
     /// U16：先按搜索框过滤文件名，再按所选方式排序。
     /// 默认“名称”：文件夹在前、文件在后，各按名字排（v1 行为）。
-    private var filteredSortedEntries: [SFTPEntry] {
+    /// 第 5 轮 U-04：计算属性改成“算一次、缓存起来”，调用方只读
+    /// filteredSortedEntries（缓存）；失效点在 body 的 onChange。
+    private var filteredSortedEntries: [SFTPEntry] { cachedFilteredSortedEntries }
+
+    private func computeFilteredSortedEntries() -> [SFTPEntry] {
         let filtered: [SFTPEntry]
         if searchText.isEmpty {
             filtered = entries
@@ -172,6 +194,22 @@ struct SFTPBrowserView: View {
                 breadcrumbBar
                 Divider()
             }
+            // (第 8 轮 L-13) 传输进行中时提示：队列与 SFTP 连接都在本页，
+            // 离开页面会中断传输（onDisappear 关连接）。只提示，不拦离开——
+            // SwiftUI 没有可靠的“离开前确认”拦截点；把队列提升到 App 级、
+            // 随页面之外继续跑，是结构性改动，延期。
+            if transferQueue.activeCount > 0 {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text("有 \(transferQueue.activeCount) 个传输进行中，离开本页会中断传输")
+                        .font(.caption)
+                }
+                .foregroundStyle(Color.mistWarning)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.mistWarning.opacity(0.12))
+            }
             // U13 双窗格：远程内容（原来的列表/网格/批量栏）原样包进来，不改 v2 逻辑。
             SFTPDualPaneView(pane: $pane, onUploadLocalFile: { url in
                 uploadLocalFile(url)
@@ -235,11 +273,15 @@ struct SFTPBrowserView: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
+                // (第 16 轮 N01) Menu 的 label 加在 Menu 本体上，不要加到里面的
+                // 条目上——条目本来就有文字，再加 label 会重复读。
+                .accessibilityLabel("排序与显示")
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button { showUploadImporter = true } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
+                .accessibilityLabel("上传文件")
                 .disabled(sftp == nil)
             }
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -248,17 +290,42 @@ struct SFTPBrowserView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
+                .accessibilityLabel("刷新")
                 .disabled(sftp == nil)
             }
         }
         .task {
             await openAndLoad()
         }
+        // 第 5 轮 U-04：排序缓存的失效点——entries / 搜索词 / 排序方式
+        // 变了才重算；传输进度变化只刷新队列条，不再附带全目录重排。
+        .onChange(of: entries) { _, _ in
+            cachedFilteredSortedEntries = computeFilteredSortedEntries()
+        }
+        .onChange(of: searchText) { _, _ in
+            cachedFilteredSortedEntries = computeFilteredSortedEntries()
+        }
+        .onChange(of: sortOption) { _, _ in
+            cachedFilteredSortedEntries = computeFilteredSortedEntries()
+        }
         .onDisappear {
+            // (第 10 轮 N-05) 取消“下载到本地”的轮询 Task：以前离页后它继续
+            // 轮询到任务结束或 1 小时兜底。只取消轮询不够——队列里的下载
+            // 本身也要停（transferQueue.cancel），否则下载继续跑、临时文件
+            // 残留；这与本页已有的行为一致：离页关连接、中断传输
+            // （见上方警告条，onDisappear 关连接后进行中任务本就会失败）。
+            for (taskID, pollTask) in downloadPollTasks {
+                pollTask.cancel()
+                transferQueue.cancel(id: taskID)
+            }
+            downloadPollTasks.removeAll()
             // 关闭页时关 SFTP 连接，并把队列的 client 引用清掉
             // （队列里的进行中任务会因 client 为 nil 而失败，不会野指针）。
+            // 第 4 轮审计 C-05：sftp 引用本身也要清掉，否则重进时
+            // openAndLoad 的“sftp != nil”重入守卫会误判（拿着已关的旧连接）。
             transferQueue.sftpClient = nil
             sftp?.close()
+            sftp = nil
         }
         .fileImporter(
             isPresented: $showUploadImporter,
@@ -275,6 +342,15 @@ struct SFTPBrowserView: View {
         }
         .sheet(isPresented: $showQueue) {
             TransferQueueView(queue: transferQueue)
+        }
+        // (第 12 轮 R12-X1) 分享单：以前 downloadAndShare 只写 shareItem，
+        // 全仓没有任何一处呈现它，ActivityView 定义了却从未实例化——
+        // 点“下载/分享”后文件默默下到 tmp，分享框根本不弹，分享是死的。
+        // 补上这处 sheet；关掉后删临时文件（R12-N02 的分享残留同款）。
+        .sheet(item: $shareItem) { item in
+            ActivityView(url: item.url) {
+                try? FileManager.default.removeItem(at: item.url)
+            }
         }
         .sheet(isPresented: Binding(
             get: { previewEntry != nil },
@@ -389,8 +465,8 @@ struct SFTPBrowserView: View {
                 if let pending = pendingHostKey {
                     HostKeyStore.shared.save(
                         key: pending.keyString,
-                        forHost: server.host,
-                        port: server.port
+                        forHost: pending.host,
+                        port: pending.port
                     )
                     pendingHostKey = nil
                     Task { await openAndLoad() }
@@ -411,8 +487,8 @@ struct SFTPBrowserView: View {
                     // 用户已在弹窗里对照过旧/新指纹：一步把新 key 存下再重连。
                     HostKeyStore.shared.save(
                         key: pending.newKeyString,
-                        forHost: server.host,
-                        port: server.port
+                        forHost: pending.host,
+                        port: pending.port
                     )
                     pendingMismatch = nil
                     Task { await openAndLoad() }
@@ -481,7 +557,7 @@ struct SFTPBrowserView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
         }
-        .background(Color.white.opacity(0.04))
+        .background(Color.primary.opacity(0.04))
     }
 
     // MARK: - 三种状态
@@ -509,10 +585,33 @@ struct SFTPBrowserView: View {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
             Button("重试") {
-                Task { await loadCurrentDirectory() }
+                Task {
+                    // (第 8 轮 M-02) 连接阶段失败时 sftp 还是 nil，
+                    // loadCurrentDirectory 首行守卫直接返回，重试是空操作，
+                    // 用户只能离开重进；nil 时重走 openAndLoad 建连。
+                    if sftp == nil {
+                        await openAndLoad()
+                    } else {
+                        await loadCurrentDirectory()
+                    }
+                }
             }
             .buttonStyle(.borderedProminent)
             .tint(.mistAccent)
+            // (第 12 轮 R12-N11) 落盘失败的重试入口：不重新下载，移留下的那份
+            // 临时文件；移成功后清掉错误屏回到列表（失败时 moveDownloadToDocuments
+            // 会重写 errorMessage 与 failedMove，入口仍在）。
+            if let failed = failedMove {
+                Button("重试移到 Documents") {
+                    Task {
+                        await moveDownloadToDocuments(tempURL: failed.tempURL, fileName: failed.fileName)
+                        if failedMove == nil {
+                            errorMessage = nil
+                        }
+                    }
+                }
+                .buttonStyle(.bordered)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -527,6 +626,13 @@ struct SFTPBrowserView: View {
             Text("可以用右上角的上传按钮传文件进来")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+            // 第 5 轮 U-17：空态只有文案没有入口，拇指够不到右上角时多一步；
+            // 内联一个上传按钮，调已有的上传导入器。
+            Button("上传文件") {
+                showUploadImporter = true
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.mistAccent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -653,7 +759,9 @@ struct SFTPBrowserView: View {
                 }
             }
         }
-        .frame(height: 52)
+        // 第 5 轮 U-24：固定高 52 在大字号下会纵向裁掉 caption 按钮，
+        // 改最小高，内容长了栏跟着长高。
+        .frame(minHeight: 52)
         .background(.ultraThinMaterial)
         .overlay(alignment: .top) {
             Divider()
@@ -714,8 +822,30 @@ struct SFTPBrowserView: View {
     private func openAndLoad() async {
         isLoading = true
         errorMessage = nil
+        // (第 12 轮 R12-N11) 重新加载时清掉上一笔落盘失败的重试入口，
+        // 不让它挂在下一次别的错误屏上。
+        failedMove = nil
         do {
             let client = try await SSHConnectionManager.shared.openSFTP(server: server)
+            // 第 4 轮审计 C-05：页面消失时 .task 被取消，但 openSFTP
+            // 不响应取消；回来后仍会 sftp = client，onDisappear 当时
+            // sftp 还是 nil 什么都没关，连接就泄漏了。已取消就立即关掉。
+            guard !Task.isCancelled else {
+                client.close()
+                // 第 5 轮 U-28：取消路径直接返回时 isLoading 停在 true，
+                // 转圈会一直转到下一次加载；这里复位。
+                isLoading = false
+                return
+            }
+            // 重入：另一路 openAndLoad 已先建好连接，关掉这条多余的，
+            // 不覆盖（覆盖会漏关旧的那条）。
+            if sftp != nil {
+                client.close()
+                // (第 8 轮 L-06) 提前返回前复位 isLoading：函数开头已置
+                // true，这一路不复位，转圈会一直转到另一路的完成路径。
+                isLoading = false
+                return
+            }
             sftp = client
             transferQueue.sftpClient = client
             // REALPATH 得起始目录（家目录）。
@@ -725,11 +855,16 @@ struct SFTPBrowserView: View {
             isLoading = false
             switch error {
             case .unknownHostKey(let fingerprint, let keyString):
-                pendingHostKey = (fingerprint, keyString)
+                pendingHostKey = (server.host, server.port, fingerprint, keyString)
             case .hostKeyMismatch(let fingerprint, let keyString):
                 let oldFingerprint = HostKeyStore.shared.knownFingerprint(
                     forHost: server.host, port: server.port) ?? "未知"
-                pendingMismatch = (oldFingerprint, fingerprint, keyString)
+                pendingMismatch = (server.host, server.port, oldFingerprint, fingerprint, keyString)
+            default:
+                // (第 7 轮 R7-X1) SSHConnectionError 有 9 个 case，
+                // 只列 2 个、无 default 的 switch 编不过；其他错误
+                // 与通用 catch 同款处理（isLoading 在 switch 之前已清）。
+                errorMessage = error.localizedDescription
             }
         } catch {
             isLoading = false
@@ -741,12 +876,22 @@ struct SFTPBrowserView: View {
     /// 视图侧是拿到后才渲染——大目录下这是已知行为，流式 entries 是以后的改进点。
     private func loadCurrentDirectory() async {
         guard let sftp else { return }
+        // 第 4 轮审计 C-13：记下请求时的 path，返回后核对；快速切目录时
+        // 旧加载后回，不能盖掉新目录的列表。过期时直接丢弃（isLoading 由
+        // 新的那路加载管，不在这里清，避免闪烁）。
+        let requestedPath = currentPath
         isLoading = true
         errorMessage = nil
+        // (第 12 轮 R12-N11) 同 openAndLoad：重新加载时清掉上一笔落盘失败的
+        // 重试入口，不让它挂在下一次别的错误屏上。
+        failedMove = nil
         do {
-            entries = try await sftp.listDirectory(currentPath)
+            let loaded = try await sftp.listDirectory(requestedPath)
+            guard requestedPath == currentPath else { return }
+            entries = loaded
             isLoading = false
         } catch {
+            guard requestedPath == currentPath else { return }
             isLoading = false
             errorMessage = error.localizedDescription
         }
@@ -787,8 +932,10 @@ struct SFTPBrowserView: View {
         guard let sftp else { return }
         Task {
             do {
+                // 临时文件名加 UUID 前缀：同名文件连续分享时不互相覆盖
+                //（第 2 轮审计 #7；本文件其他直下点已是这写法）。
                 let localURL = FileManager.default.temporaryDirectory
-                    .appendingPathComponent(entry.name)
+                    .appendingPathComponent(UUID().uuidString + "-" + entry.name)
                 try await sftp.download(remotePath: entry.path, to: localURL)
                 shareItem = ShareItem(url: localURL)
             } catch {
@@ -829,6 +976,12 @@ struct SFTPBrowserView: View {
         guard let sftp else { return }
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name != entry.name else { return }
+        // (第 19 轮 N03) 新名含 `/` 或是 `.`/`..` 时拦截：改名只在当前目录内进行，
+        // 否则 `../x` 会把文件移出当前目录；OpenSSH rename(2) 还会静默覆盖已存在的目标。
+        guard !name.contains("/"), name != ".", name != ".." else {
+            errorMessage = "新名称不能包含 /，改名只在当前目录内进行。"
+            return
+        }
         Task {
             do {
                 try await sftp.rename(from: entry.path, to: joinPath(currentPath, name))
@@ -1027,19 +1180,33 @@ struct SFTPBrowserView: View {
     /// 移到 Documents（本地窗格可见）。同名不覆盖，加 -1、-2 后缀。
     private func downloadToLocal(_ entry: SFTPEntry) {
         let taskID = transferQueue.enqueueDownload(entry: entry)
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent(entry.name)
         showQueue = true
-        Task {
+        // (第 10 轮 N-05) 轮询 Task 存表里，onDisappear 时取消（见上）。
+        let pollTask = Task {
+            // 退出时从表里摘掉自己（正常结束/取消/超时都走这里），
+            // 否则已完成的 Task 一直留在表里。
+            defer { downloadPollTasks.removeValue(forKey: taskID) }
             // 轮询队列：下载完成后再移文件（每 0.5 秒看一次，不占主线程）。
+            // 第 4 轮审计 C-12：加总超时与取消检查。以前 while true 无上限，
+            // 传输卡住就永远轮询下去。超时为兜底上限（1 小时），与文件大小无关。
+            let deadline = Date(timeIntervalSinceNow: 3600)
             while true {
                 try? await Task.sleep(nanoseconds: 500_000_000)
-                let status = await MainActor.run {
-                    transferQueue.tasks.first(where: { $0.id == taskID })?.status
+                if Task.isCancelled { return }
+                if Date() > deadline {
+                    transferQueue.cancel(id: taskID)
+                    return
                 }
-                switch status {
+                // 取任务的实际临时路径（enqueueDownload 生成的唯一子目录路径，
+                // 不要自己拼“临时目录 + 文件名”，同名会撞，第 2 轮审计 #7）。
+                let task = await MainActor.run {
+                    transferQueue.tasks.first(where: { $0.id == taskID })
+                }
+                switch task?.status {
                 case .done:
-                    await moveDownloadToDocuments(tempURL: tempURL, fileName: entry.name)
+                    if let tempURL = task?.localURL {
+                        await moveDownloadToDocuments(tempURL: tempURL, fileName: entry.name)
+                    }
                     return
                 case .failed, .cancelled, nil:
                     return
@@ -1048,10 +1215,11 @@ struct SFTPBrowserView: View {
                 }
             }
         }
+        downloadPollTasks[taskID] = pollTask
     }
 
     private func moveDownloadToDocuments(tempURL: URL, fileName: String) async {
-        await Task.detached(priority: .utility) {
+        let result = await Task.detached(priority: .utility) { () -> Result<URL, Error> in
             let docs = FileManager.default.urls(
                 for: .documentDirectory, in: .userDomainMask
             ).first ?? FileManager.default.temporaryDirectory
@@ -1066,8 +1234,31 @@ struct SFTPBrowserView: View {
                     index += 1
                 }
             }
-            try? FileManager.default.moveItem(at: tempURL, to: dest)
+            do {
+                try FileManager.default.moveItem(at: tempURL, to: dest)
+                return .success(dest)
+            } catch {
+                return .failure(error)
+            }
         }.value
+        // (第 10 轮 N-05) 落盘失败不再静默吞掉：以前 try? 失败时用户只看到
+        // 队列任务“完成”，文件却不在 Documents 里。错误进已有的
+        // errorMessage 通道（不新起 alert，避开 R5 U-11 的坑）；
+        // 临时文件留在原地不删——它是已下载好的唯一一份，删了就没了。
+        if case .failure(let error) = result {
+            errorMessage = "文件已下载，但移到 Documents 失败：\(error.localizedDescription)"
+            // (第 12 轮 R12-N11) 记下来，给下面的“重试移到 Documents”入口用。
+            failedMove = (tempURL: tempURL, fileName: fileName)
+        } else {
+            // (第 12 轮 R12-N02) 移成功了：空的 UUID 子目录顺手清掉
+            //（与直传 defer 同款）；失败时不删，见 R10 N-05 的取舍。
+            failedMove = nil
+            let parent = tempURL.deletingLastPathComponent()
+            if parent != FileManager.default.temporaryDirectory,
+               (try? FileManager.default.contentsOfDirectory(atPath: parent.path))?.isEmpty == true {
+                try? FileManager.default.removeItem(at: parent)
+            }
+        }
     }
 
     // MARK: - v3 U14：从“文件”App 拖进来上传
@@ -1190,9 +1381,13 @@ private struct ShareItem: Identifiable {
 
 private struct ActivityView: UIViewControllerRepresentable {
     let url: URL
+    /// 分享框关闭后调（完成/取消都调），调用方在这里删临时文件。
+    var onDismiss: (() -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        vc.completionWithItemsHandler = { _, _, _, _ in onDismiss?() }
+        return vc
     }
 
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
@@ -1233,8 +1428,10 @@ private struct RemoteFileDragModifier: ViewModifier {
                             return
                         }
                         do {
+                            // 临时文件名加 UUID 前缀：同名文件同时拖出时不互相覆盖
+                            //（第 2 轮审计 #7）。
                             let tempURL = FileManager.default.temporaryDirectory
-                                .appendingPathComponent(entry.name)
+                                .appendingPathComponent(UUID().uuidString + "-" + entry.name)
                             try await sftp.download(remotePath: entry.path, to: tempURL)
                             progress.completedUnitCount = 1
                             completion(tempURL, nil)

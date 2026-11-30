@@ -101,6 +101,12 @@ enum WidgetServerCache {
     /// 上次主动推时间线的时间（只放内存，进程内节流用）。
     private static var lastReloadDate: Date?
 
+    /// 每台服务器上次真正写盘的时间（第 9 轮 M-06，进程内节流用）。
+    private static var lastWriteDate: [UUID: Date] = [:]
+    /// 数值没变时多久写一次盘（秒）：与 reload 节流同频 60 秒——
+    /// 小组件“更新于”时间最多 60 秒往前走一次，不冻结。
+    private static let unchangedWriteInterval: TimeInterval = 60
+
     /// 共享 UserDefaults；App Group 没配好时为 nil，读写都静默失败（不崩）。
     static var sharedDefaults: UserDefaults? {
         UserDefaults(suiteName: appGroupID)
@@ -121,14 +127,30 @@ enum WidgetServerCache {
     }
 
     /// 写 / 更新一台服务器的快照（按 id 去重替换），写完推一次小组件刷新（节流）。
+    /// (第 9 轮 M-06) 数值与 reachable 都没变时跳过写盘：以前每 10 秒
+    /// 无条件全量 JSON 编解码 + UserDefaults 写，频率与 60 秒才推一次的
+    /// 时间线刷新不匹配。updatedAt 的变化不算“变”（只比除时间外的字段）；
+    /// 但超过 60 秒没写时写一次，让小组件“更新于”时间往前走。
+    /// 注意：跳过的只是写盘 + 推刷新，本函数开头的 readAll 解码还在
+    /// （几 KB，毫秒级以下）；recordOffline 的离线标记不受影响——
+    /// reachable 翻成 false 就是“变了”，照常写。
     static func record(_ snapshot: WidgetServerSnapshot) {
         var snapshots = readAll()
         if let index = snapshots.firstIndex(where: { $0.id == snapshot.id }) {
+            var old = snapshots[index]
+            old.updatedAt = snapshot.updatedAt
+            if old == snapshot {
+                if let last = lastWriteDate[snapshot.id],
+                   Date().timeIntervalSince(last) < Self.unchangedWriteInterval {
+                    return
+                }
+            }
             snapshots[index] = snapshot
         } else {
             snapshots.append(snapshot)
         }
         write(snapshots)
+        lastWriteDate[snapshot.id] = Date()
         notifyWidgetRefreshIfNeeded()
     }
 
@@ -153,12 +175,17 @@ enum WidgetServerCache {
     /// 删一台服务器的快照（服务器被删时调，保持缓存与列表一致）。
     static func remove(serverID: UUID) {
         write(readAll().filter { $0.id != serverID })
+        // (第 10 轮 N-04) 同步清 lastWriteDate：否则删掉的服务器的 Date
+        // 永久留在静态字典里，每删一台漏一个条目。
+        lastWriteDate.removeValue(forKey: serverID)
         notifyWidgetRefreshIfNeeded()
     }
 
     /// 清空全部快照（极少用：缓存损坏 / 用户要求时）。
     static func clearAll() {
         write([])
+        // (第 10 轮 N-04) 同 remove：清空缓存时节流表也一并清掉。
+        lastWriteDate.removeAll()
         notifyWidgetRefreshIfNeeded()
     }
 
@@ -234,10 +261,25 @@ enum WidgetDeepLink {
 //              // 本文件不改 App 入口、不碰 ContentView）。
 //              break
 //          case .connectServer:
-//              // 直接连上并打开对应会话：
+//              // 直接连上并打开对应会话：只在成功时弹容器；失败时把错误 /
+//              // 指纹请求经 DeepLinkStore 中转到列表页处理（第 7 轮 M-03，
+//              // 见 zzuu-sshApp.swift 的 onOpenURL，不要再用 try? 吞错）。
 //              Task {
-//                  try? await sessionStore.open(server: server)
-//                  sessionStore.isContainerPresented = true
+//                  do {
+//                      try await sessionStore.open(server: server)
+//                      sessionStore.isContainerPresented = true
+//                  } catch let error as SSHConnectionError {
+//                      switch error {
+//                      case .unknownHostKey(let fingerprint, let keyString):
+//                          DeepLinkStore.shared.pendingHostKeyRequest = (server.id, fingerprint, keyString)
+//                      case .hostKeyMismatch(let fingerprint, let keyString):
+//                          DeepLinkStore.shared.pendingMismatchRequest = (server.id, fingerprint, keyString)
+//                      default:
+//                          DeepLinkStore.shared.pendingConnectError = error.localizedDescription
+//                      }
+//                  } catch {
+//                      DeepLinkStore.shared.pendingConnectError = error.localizedDescription
+//                  }
 //              }
 //          }
 //      }
@@ -245,6 +287,6 @@ enum WidgetDeepLink {
 //  还要在主 App target 的 Info.plist（或 Xcode 的 URL Types 面板）里注册
 //  URL scheme：
 //  - URL Schemes：zzuu-ssh
-//  - Identifier：me.zzuu.zzuu-ssh.url（建议值，见汇报清单）
+//  - Identifier：me.zzuu.ssh.url（建议值，见汇报清单）
 //  注意：open(server:) 是 async throws；失败时 open 自己抛给调用方，
-//  这里 try? 吃掉，不弹提示（小组件点进来失败就静默留在列表页）。
+//  调用方按上面接住，不要 try? 吃掉。

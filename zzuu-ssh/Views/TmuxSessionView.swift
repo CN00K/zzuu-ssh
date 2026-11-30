@@ -82,6 +82,8 @@ struct TmuxSessionView: View {
                     } label: {
                         Image(systemName: "plus")
                     }
+                    // (第 16 轮 N01) 纯图标按钮补 label。
+                    .accessibilityLabel("新建 tmux 会话")
                     .disabled(isLoading)
                 }
             }

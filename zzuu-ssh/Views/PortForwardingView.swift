@@ -32,6 +32,9 @@ struct PortForwardingView: View {
                         set: { _ in service.toggle(rule) }
                     ))
                     .labelsHidden()
+                    // 第 5 轮 U-14：空 label 的 Toggle 读屏只读得出“开关”，
+                    // 补规则名。
+                    .accessibilityLabel("启用 \(rule.displayName)")
                 }
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                     Button(role: .destructive) {
@@ -81,10 +84,11 @@ struct PortForwardingView: View {
 
     private func statusColor(for rule: PortForwardRule) -> Color {
         if service.lastErrors[rule.id] != nil {
-            return .red
+            // 第 5 轮 U-21：裸 .red/.green 改语义色 token。
+            return .mistDanger
         }
         if service.runningIDs.contains(rule.id) {
-            return .green
+            return .mistSuccess
         }
         return .secondary
     }
@@ -105,6 +109,9 @@ private struct AddPortForwardRuleView: View {
     @State private var remotePortText = ""
     @State private var name = ""
     @State private var errorMessage: String?
+    /// 第 5 轮 U-07：两个 numberPad 端口字段共用一个焦点状态，
+    /// 键盘工具栏“完成”收起键盘（两字段任一聚焦时都出现）。
+    @FocusState private var portFieldFocused: Bool
 
     private var localPort: Int? {
         guard let value = Int(localPortText.trimmingCharacters(in: .whitespaces)),
@@ -139,6 +146,7 @@ private struct AddPortForwardRuleView: View {
                 Section("本地") {
                     TextField("本地端口", text: $localPortText)
                         .keyboardType(.numberPad)
+                        .focused($portFieldFocused)
                     Text("只监听 127.0.0.1，不对外暴露。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -150,6 +158,7 @@ private struct AddPortForwardRuleView: View {
                         .autocorrectionDisabled()
                     TextField("远端端口", text: $remotePortText)
                         .keyboardType(.numberPad)
+                        .focused($portFieldFocused)
                     Text("远端地址相对 SSH 服务器解析：填 localhost 就是服务器本机。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -158,7 +167,7 @@ private struct AddPortForwardRuleView: View {
                 if let errorMessage {
                     Section {
                         Text(errorMessage)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(.mistDanger)
                     }
                 }
             }
@@ -171,6 +180,11 @@ private struct AddPortForwardRuleView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") { save() }
                         .disabled(!isValid)
+                }
+                // 第 5 轮 U-07：numberPad 收起入口。
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { portFieldFocused = false }
                 }
             }
         }

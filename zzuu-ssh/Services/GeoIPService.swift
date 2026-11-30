@@ -54,8 +54,18 @@ struct GeoIPResult {
 /// v3 要换库（例如放进 GeoLite2 .mmdb 文件）时，再加一个实现本协议的
 /// provider 插到 providers 列表前面即可，不用改调用方。
 protocol GeoIPProvider {
-    /// 按 IP 字面量查；查不到返回 nil（不是抛错），让调用方试下一个 provider。
-    func lookup(ip: String) async -> GeoIPResult?
+    /// 按 IP 字面量查；查不到返回 .notFound，让调用方试下一个 provider。
+    /// (第 8 轮 L-09) 返回三态，不再是 Optional：限流 / 断网这类暂时的失败
+    /// 是 .transientFailure，调用方不能把它当“真没数据”记 30 天不再试，
+    /// 否则一次 transient 限流就封存一个月。
+    func lookup(ip: String) async -> GeoIPProviderResult
+}
+
+/// provider 的查找结果：查到 / 确实没数据 / 暂时的失败（限流、断网）。
+enum GeoIPProviderResult {
+    case found(GeoIPResult)
+    case notFound
+    case transientFailure
 }
 
 // MARK: - 离线 provider：db-ip country-lite CSV，二分查找
@@ -95,30 +105,46 @@ final class OfflineGeoIPProvider: GeoIPProvider {
     private var v4Ranges: [IPv4Range]?
     private var v6Ranges: [IPv6Range]?
     private var loadFailed = false
+    /// 正在跑的首次加载任务：并发进来的查询等同一个任务，不各解析一份 CSV。
+    private var loadTask: Task<Bool, Never>?
 
     private init() {}
 
-    func lookup(ip: String) async -> GeoIPResult? {
+    func lookup(ip: String) async -> GeoIPProviderResult {
         let loaded = await loadIfNeeded()
-        guard loaded else { return nil }
+        guard loaded else { return .notFound }
         if let v4 = parseIPv4(ip) {
-            return lookupIPv4(v4)
+            return lookupIPv4(v4).map { .found($0) } ?? .notFound
         }
         if let v6 = parseIPv6(ip) {
-            return lookupIPv6(v6)
+            return lookupIPv6(v6).map { .found($0) } ?? .notFound
         }
-        return nil
+        return .notFound
     }
 
     // MARK: 加载（后台线程，只做一次）
 
     private func loadIfNeeded() async -> Bool {
-        if v4Ranges != nil || loadFailed { return v4Ranges != nil }
+        lock.lock()
+        if v4Ranges != nil { lock.unlock(); return true }
+        if loadFailed { lock.unlock(); return false }
+        if let inFlight = loadTask {
+            // 已有加载在跑：等同一个任务，不再各解析一份 32MB CSV
+            //（第 2 轮审计 #10a；旧写法只锁了最后赋值，并发首次查询各解析一次）。
+            lock.unlock()
+            return await inFlight.value
+        }
         // 文件 IO + 73 万行解析放后台线程，不占主线程。
-        let result = await Task.detached(priority: .utility) { () -> ([IPv4Range], [IPv6Range])? in
+        // 解析完在任务内就把结果写好（loadTask 完成时 v4Ranges 已就绪），
+        // 等同一个任务的调用方拿到 true 后直接能用，不用再等赋值。
+        let task = Task.detached(priority: .utility) { [weak self] () -> Bool in
+            guard let self else { return false }
             guard let url = Bundle.main.url(forResource: "dbip-country-lite", withExtension: "csv"),
                   let text = try? String(contentsOf: url, encoding: .utf8) else {
-                return nil
+                self.lock.lock()
+                self.loadFailed = true
+                self.lock.unlock()
+                return false
             }
             var v4: [IPv4Range] = []
             var v6: [IPv6Range] = []
@@ -137,18 +163,19 @@ final class OfflineGeoIPProvider: GeoIPProvider {
                     v6.append(IPv6Range(start: start, end: end, countryCode: code))
                 }
             }
-            return (v4, v6)
-        }.value
-        lock.lock()
-        defer { lock.unlock() }
-        if let result {
-            v4Ranges = result.0
-            v6Ranges = result.1
+            self.lock.lock()
+            self.v4Ranges = v4
+            self.v6Ranges = v6
+            self.lock.unlock()
             return true
-        } else {
-            loadFailed = true
-            return false
         }
+        loadTask = task
+        lock.unlock()
+        let ok = await task.value
+        lock.lock()
+        loadTask = nil
+        lock.unlock()
+        return ok
     }
 
     // MARK: 查询（二分查找：找 start <= ip 的最后一段，再验 ip <= end）
@@ -198,7 +225,14 @@ final class OfflineGeoIPProvider: GeoIPProvider {
         guard parts.count == 4 else { return nil }
         var value: UInt32 = 0
         for part in parts {
-            guard let byte = UInt32(part), byte <= 255 else { return nil }
+            // 严格校验：只认 ASCII 十进制数字（UInt32 本身会接受前导 "+"，
+            // 须先拦掉）；前导 0 不接受——"010" 按 inet 语义是八进制 8，
+            // 不是十进制 10（旧写法 UInt32("010") 得 10，第 2 轮审计 #18）。
+            // "0" 本身合法。
+            guard !part.isEmpty,
+                  part.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  !(part.count > 1 && part.first == "0"),
+                  let byte = UInt32(part), byte <= 255 else { return nil }
             value = (value << 8) | byte
         }
         return value
@@ -215,13 +249,20 @@ final class OfflineGeoIPProvider: GeoIPProvider {
         func groups(_ part: String) -> [UInt16]? {
             if part.isEmpty { return [] }
             var out: [UInt16] = []
-            for piece in part.split(separator: ":") {
-                guard let value = UInt16(piece, radix: 16) else { return nil }
+            // 不省略空段：":2"、"1:"、":::" 这类写法会产出空段，必须拒绝
+            //（旧写法 split 默认丢空段，"1:::2" 被当成 "1::2"，
+            // ":::" 被当成 "::"，第 2 轮审计 #18）。
+            // 每段只认 ASCII 十六进制数字（UInt16 本身会接受前导 "+"，须先拦掉）。
+            for piece in part.split(separator: ":", omittingEmptySubsequences: false) {
+                guard !piece.isEmpty,
+                      piece.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+                      let value = UInt16(piece, radix: 16) else { return nil }
                 out.append(value)
             }
             return out
         }
-        let head = groups(halves[0]) ?? []
+        // 头段解析失败不能静默当空（旧写法 `?? []` 会把 "gggg::1" 当成 "::1"）。
+        guard let head = groups(halves[0]) else { return nil }
         var tail: [UInt16] = []
         if halves.count == 2 {
             guard let t = groups(halves[1]) else { return nil }
@@ -264,31 +305,48 @@ final class IPApiGeoIPProvider: GeoIPProvider {
 
     private init() {}
 
-    func lookup(ip: String) async -> GeoIPResult? {
+    func lookup(ip: String) async -> GeoIPProviderResult {
         guard let url = URL(string: "http://ip-api.com/json/\(ip)?fields=status,country,countryCode,regionName,city") else {
-            return nil
+            return .notFound
         }
         do {
-            let (data, _) = try await URLSession.shared.data(from: url)
-            let response = try JSONDecoder().decode(Response.self, from: data)
-            guard response.status == "success" else { return nil }
+            // 状态码要验：429（限流）/ 403 时 body 是 HTML 错误页，
+            // 不验就直接拿去 JSON 解码、失败按“查不到”处理，分不清是限流
+            // 还是真没数据（第 2 轮审计 #10d）。
+            // (第 8 轮 L-09) 非 200（429 限流在内）与网络错误是暂时的失败，
+            // 不是“真没数据”：返回 .transientFailure，调用方不记 30 天封存。
+            let (data, response) = try await URLSession.shared.data(from: url)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                return .transientFailure
+            }
+            let response: Response
+            do {
+                response = try JSONDecoder().decode(Response.self, from: data)
+            } catch {
+                return .transientFailure
+            }
+            // ip-api 自己报 fail（私有 IP、无数据等）才是“真没数据”。
+            guard response.status == "success" else { return .notFound }
             // 国家名优先用系统 Locale 的中文名；ip-api 给的是英文名，只作兜底。
             let country = response.countryCode.flatMap(OfflineGeoIPProvider.countryName) ?? response.country
-            return GeoIPResult(countryCode: response.countryCode,
+            return .found(GeoIPResult(countryCode: response.countryCode,
                                country: country,
                                region: response.regionName,
-                               city: response.city)
+                               city: response.city))
         } catch {
-            return nil
+            return .transientFailure
         }
     }
 }
 
 /// lookupIfStale 的返回：查到了 / 缓存还有效不用查 / 过期了但两路都查不到。
+/// (第 8 轮 L-09) transientFailure：两路都没查到，但至少一路是暂时的失败
+///（限流、断网），调用方不记尝试时间——下次行出现时再试，别封存 30 天。
 enum GeoIPLookupOutcome {
     case upToDate
     case found(GeoIPResult)
     case notFound
+    case transientFailure
 }
 
 // MARK: - 对外入口
@@ -309,6 +367,13 @@ final class GeoIPService {
     private let lock = NSLock()
     /// 正在查的服务器 id：同一台同时只查一次，列表滚动反复触发 .task 也不重复查。
     private var inFlight = Set<UUID>()
+
+    /// 瞬时失败的短记忆（第 9 轮 L-05）：限流/断网不记 30 天长缓存，
+    /// 但同一台 5 分钟内不再重复 DNS + 走两路 provider；与 30 天
+    /// 长缓存分开记。
+    private var transientFailedAt: [UUID: Date] = [:]
+    /// 瞬时失败短记忆的有效期（秒）。
+    private static let transientFailureMemory: TimeInterval = 5 * 60
 
     private init() {}
 
@@ -333,6 +398,12 @@ final class GeoIPService {
             lock.unlock()
             return .upToDate
         }
+        // (第 9 轮 L-05) 5 分钟内刚瞬时失败过：直接返回，不再 DNS + 联网。
+        if let failedAt = transientFailedAt[serverID],
+           Date().timeIntervalSince(failedAt) < Self.transientFailureMemory {
+            lock.unlock()
+            return .transientFailure
+        }
         inFlight.insert(serverID)
         lock.unlock()
         defer {
@@ -341,12 +412,33 @@ final class GeoIPService {
             lock.unlock()
         }
         guard let ip = await Self.resolve(host: host) else { return .notFound }
+        // (第 8 轮 L-09) 两路都没查到时分清“真没数据”与“暂时失败”：
+        // 只有真没数据才返回 .notFound（调用方记 30 天不再试）；限流/
+        // 断网返回 .transientFailure，调用方不记尝试时间。
+        var sawTransientFailure = false
         for provider in providers {
-            if let result = await provider.lookup(ip: ip) {
+            switch await provider.lookup(ip: ip) {
+            case .found(let result):
+                // 查到了就把短记忆清掉（第 9 轮 L-05）：下次缓存过期后
+                // 重新查时不受旧的失败记录影响。
+                lock.lock()
+                transientFailedAt.removeValue(forKey: serverID)
+                lock.unlock()
                 return .found(result)
+            case .notFound:
+                continue
+            case .transientFailure:
+                sawTransientFailure = true
             }
         }
-        return .notFound
+        // (第 9 轮 L-05) 瞬时失败记一笔短记忆：调用方不记 30 天尝试时间，
+        // 但 5 分钟内不再重复查。
+        if sawTransientFailure {
+            lock.lock()
+            transientFailedAt[serverID] = Date()
+            lock.unlock()
+        }
+        return sawTransientFailure ? .transientFailure : .notFound
     }
 
     // MARK: DNS 解析（后台线程）
@@ -355,49 +447,93 @@ final class GeoIPService {
     /// 失败返回 nil（不抛错，调用方按“查不到”处理）。
     /// 注意：getaddrinfo 的 C 指针用法与 sockaddr 解析细节未经真机编译核对，
     /// v3 CI 编译时核对（见文件头说明）；行为约定：只取第一个结果。
+    /// (第 8 轮 L-09) DNS 解析 5 秒超时：getaddrinfo 在 DNS 异常时可能阻塞
+    /// 很久，行消失取消 .task 后 detached 任务仍在跑。超时用 continuation +
+    /// 一次性恢复门实现——TaskGroup 等结构化等待拦不住一个不响应取消的
+    /// getaddrinfo（group 退出时会等它跑完）。超时后调用方先走，detached
+    /// 的解析任务自己跑完、结果丢弃（一次解析一个任务，不累积，不是泄漏）。
     static func resolve(host: String) async -> String? {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        // (第 19 轮 N02) 字面量判断前先剥括号、去 zone id：SSH 配置导入等入口
+        // 可能带进 `[2001:db8::1]` 或 `fe80::1%eth0`，parseIPv6 认不出 `[` 与 `%`，
+        // 不剥就走 DNS 分支、查不到归属地还按 .notFound 封存 30 天。DNS 分支仍用
+        // 未剥的 trimmed（getaddrinfo 本来就接受 `%scope`，括号字面量走不到那一步）。
+        var literal = trimmed
+        if literal.hasPrefix("[") && literal.hasSuffix("]") && literal.count >= 2 {
+            literal = String(literal.dropFirst().dropLast())
+        }
+        if let percentIndex = literal.firstIndex(of: "%") {
+            literal = String(literal[..<percentIndex])
+        }
         // IP 字面量不用 DNS。
-        if OfflineGeoIPProvider.parseIPv4(trimmed) != nil { return trimmed }
-        if OfflineGeoIPProvider.parseIPv6(trimmed) != nil { return trimmed }
-        return await Task.detached(priority: .utility) { () -> String? in
-            #if canImport(Darwin)
-            var hints = addrinfo()
-            hints.ai_family = AF_UNSPEC
-            hints.ai_socktype = SOCK_STREAM
-            var result: UnsafeMutablePointer<addrinfo>?
-            guard getaddrinfo(trimmed, nil, &hints, &result) == 0,
-                  let first = result,
-                  let addr = first.pointee.ai_addr else {
-                return nil
+        if OfflineGeoIPProvider.parseIPv4(literal) != nil { return literal }
+        if OfflineGeoIPProvider.parseIPv6(literal) != nil { return literal }
+        return await withCheckedContinuation { continuation in
+            let gate = ResolveGate()
+            Task.detached(priority: .utility) {
+                let result = Self.resolveViaGetaddrinfo(trimmed)
+                if gate.claim() { continuation.resume(returning: result) }
             }
-            defer { freeaddrinfo(result) }
-            // 注意：withMemoryRebound 的指针只在闭包内有效，inet_ntop 必须在闭包里做完。
-            if first.pointee.ai_family == AF_INET {
-                return addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sin in
-                    var inAddr = sin.pointee.sin_addr
-                    var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-                    guard inet_ntop(AF_INET, &inAddr, &buffer, socklen_t(INET_ADDRSTRLEN)) != nil else {
-                        return nil
-                    }
-                    return String(cString: buffer)
-                }
+            Task.detached(priority: .utility) {
+                try? await Task.sleep(nanoseconds: 5 * 1_000_000_000)
+                if gate.claim() { continuation.resume(returning: nil) }
             }
-            if first.pointee.ai_family == AF_INET6 {
-                return addr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { sin6 in
-                    var in6Addr = sin6.pointee.sin6_addr
-                    var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
-                    guard inet_ntop(AF_INET6, &in6Addr, &buffer, socklen_t(INET6_ADDRSTRLEN)) != nil else {
-                        return nil
-                    }
-                    return String(cString: buffer)
-                }
-            }
+        }
+    }
+
+    /// getaddrinfo 的同步解析本体（从 resolve 里抽出来，供超时包装调用）。
+    private static func resolveViaGetaddrinfo(_ host: String) -> String? {
+        #if canImport(Darwin)
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var result: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &result) == 0,
+              let first = result,
+              let addr = first.pointee.ai_addr else {
             return nil
-            #else
-            return nil
-            #endif
-        }.value
+        }
+        defer { freeaddrinfo(result) }
+        // 注意：withMemoryRebound 的指针只在闭包内有效，inet_ntop 必须在闭包里做完。
+        if first.pointee.ai_family == AF_INET {
+            return addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sin in
+                var inAddr = sin.pointee.sin_addr
+                var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                guard inet_ntop(AF_INET, &inAddr, &buffer, socklen_t(INET_ADDRSTRLEN)) != nil else {
+                    return nil
+                }
+                return String(cString: buffer)
+            }
+        }
+        if first.pointee.ai_family == AF_INET6 {
+            return addr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { sin6 in
+                var in6Addr = sin6.pointee.sin6_addr
+                var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+                guard inet_ntop(AF_INET6, &in6Addr, &buffer, socklen_t(INET6_ADDRSTRLEN)) != nil else {
+                    return nil
+                }
+                return String(cString: buffer)
+            }
+        }
+        return nil
+        #else
+        return nil
+        #endif
+    }
+}
+
+/// 一次性恢复门：DNS 解析与超时两个 detached 任务抢恢复 continuation，
+/// 只让先到的那一个恢复（第 8 轮 L-09）。
+private final class ResolveGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resumed = false
+    /// 抢到恢复权返回 true，晚到的返回 false（直接丢弃结果）。
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !resumed else { return false }
+        resumed = true
+        return true
     }
 }

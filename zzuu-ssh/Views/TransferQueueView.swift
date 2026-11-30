@@ -144,10 +144,15 @@ private struct TransferTaskRow: View {
                 .font(.caption)
                 .buttonStyle(.bordered)
         case .failed, .cancelled:
-            Button("重试") { queue.retry(id: task.id) }
-                .font(.caption)
-                .buttonStyle(.borderedProminent)
-                .tint(.mistAccent)
+            // (第 13 轮 M01) 直传队列不画“重试”按钮：重试旧任务会读错 client
+            //（见 TransferQueue.allowsRetry）；直传失败请重新发起一笔直传。
+            // 浏览器队列与 mini 面板队列仍可重试。
+            if queue.allowsRetry {
+                Button("重试") { queue.retry(id: task.id) }
+                    .font(.caption)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.mistAccent)
+            }
         case .done:
             EmptyView()
         }

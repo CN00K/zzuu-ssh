@@ -5,8 +5,10 @@
 //  - `Host <别名...>` 开一个块；一块多个别名 → 每个别名生成一条待导入条目。
 //  - 认的键（大小写不敏感，`键 值` 或 `键=值` 都行）：HostName、User、Port、
 //    IdentityFile；其余键忽略（不报错也不存）。
-//  - `Host *`（或含 * ? ! 的通配 Host）只读全局默认值，不生成条目；
-//    后面块缺 HostName / User / Port 时用全局默认值补。
+//  - `Host *`（全部别名都含 * ? ! 的通配块）只读全局默认值，不生成条目；
+//    混合块（`Host web *.example.com`）按普通块生成非通配别名的条目，
+//    通配别名逐个跳过并记警告；后面块缺 HostName / User / Port 时用
+//    全局默认值补。
 //  - HostName 缺省 → 用别名本身当 host（OpenSSH 的默认行为）。
 //  - User 缺省 → 全局 User，仍缺省 → 调用方给的 defaultUsername
 //    （默认传 NSUserName()，空则 "root"；见 parse 的参数注释）。
@@ -161,15 +163,19 @@ enum SSHConfigImporter {
             switch lowerKey {
             case "host":
                 flushBlock()
-                currentAliases = value.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+                // (第 12 轮 R12-N06) 别名按空白字符集切：以前只按单个空格切，
+                // `Host a\tb`（Tab 分隔，OpenSSH 合法）会被当成一个别名 "a\tb"。
+                currentAliases = value.split(whereSeparator: \.isWhitespace).map(String.init)
                 currentLine = lineNumber
                 currentHostName = nil
                 currentUser = nil
                 currentPort = nil
                 currentIdentityFile = nil
-                // 只要有一个别名是 * 或含通配符，整块按全局块处理：
-                // 通配块里的别名不生成条目，但它的键可作全局默认值。
-                currentIsGlobal = currentAliases.contains { $0 == "*" || $0.contains("*") || $0.contains("?") || $0.contains("!") }
+                // 全部别名都是通配符时才按全局块处理（第 12 轮 R12-N06）：
+                // 以前只要有一个通配就整块按全局处理，`Host web *.example.com`
+                // 这种合法写法里 web 永远导不出来。混合块按普通块走，通配别名
+                // 由 flushBlock 逐个跳过并记警告。
+                currentIsGlobal = !currentAliases.isEmpty && currentAliases.allSatisfy { $0 == "*" || $0.contains("*") || $0.contains("?") || $0.contains("!") }
                 if currentAliases.isEmpty {
                     warnings.append(SSHConfigParseWarning(
                         lineNumber: lineNumber,

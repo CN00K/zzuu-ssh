@@ -8,8 +8,10 @@
 //  其中 progress 是 (Int64, Int64) -> Void（已传字节，总字节；总字节未知时传 -1）。
 //  注意：本机无 Swift 工具链，未编译过；如果迁移工人给的变体签名与这里用的
 //  不一致，v3 CI 编译时以迁移工人的实际签名为准改这里，不要改 SFTPClient。
-//  取消只取消队列侧的 Task：底层的 SFTP 分块请求本身没有取消接口，
-//  取消后远端那次传输可能仍在后台跑完，但结果会被丢弃、不再回调 UI。
+//  取消：取消队列侧的 Task，取消信号会传进 SFTPClient 的传输循环
+//  （每块查一次取消），循环停下、抛 CancellationError；远端半成品由
+//  SFTPClient 的失败清理删掉。取消后不要立刻重开同任务——旧代收尾前
+//  新代不开（见 cancel / pump，第 2 轮审计 #4、#6）。
 
 import Foundation
 
@@ -75,6 +77,21 @@ final class TransferQueue {
 
     static let maxConcurrentTransfers = 2
 
+    /// 是否允许重试失败/已取消的任务（第 13 轮 M01）：直传队列关掉。
+    /// 直传的 runTransfer 会在两段之间把共享的 queue.sftpClient 从源切到
+    /// 目标、结束时还关掉目标 client，而 retry 只改任务状态、不记 client——
+    /// 直传失败后重试旧任务会读错 client（下载段可能静默取回另一台服务器
+    /// 的文件，上传段撞上已关的 client 与已被 defer 删掉的临时文件）。
+    /// 直传失败的正确重试是重新发起一笔直传。浏览器队列与 mini 面板队列
+    /// 是单服务器的，重试仍有意义，默认开着，只有关重试的是直传队列。
+    /// 注意：开关只决定按钮画不画，不动 retry() 本身（R2 的取消→重试
+    /// 序列化不能动）；retry 的唯一调用方就是队列页的“重试”按钮。
+    let allowsRetry: Bool
+
+    init(allowsRetry: Bool = true) {
+        self.allowsRetry = allowsRetry
+    }
+
     /// 全部任务（新任务追加到末尾，按入队顺序跑）。
     private(set) var tasks: [TransferTask] = []
 
@@ -114,17 +131,22 @@ final class TransferQueue {
 
     // MARK: 入队
 
-    /// 下载进队列：本地目标默认放在临时目录（同名文件会被覆盖）。
+    /// 下载进队列：本地目标放在临时目录下本任务独占的子目录里（文件名保持原名）。
+    /// 同名文件（不同目录 / 不同服务器）同时下载时，共用“临时目录 + 文件名”
+    /// 会互相覆盖；每个任务单独一个子目录就撞不上了（第 2 轮审计 #7）。
+    /// 子目录名是随机 UUID，不依赖任务 id（任务 id 在 init 里才生成）。
     @discardableResult
     func enqueueDownload(entry: SFTPEntry) -> UUID {
         let localURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
             .appendingPathComponent(entry.name)
         let task = TransferTask(
             direction: .download,
             fileName: entry.name,
             remotePath: entry.path,
             localURL: localURL,
-            totalBytes: entry.size.map(Int64.init) ?? -1
+            // (第 8 轮 L-05) UInt64 → Int64 直接转会 trap（同 SFTPClient）。
+            totalBytes: entry.size.map { Int64(clamping: $0) } ?? -1
         )
         tasks.append(task)
         pump()
@@ -154,6 +176,10 @@ final class TransferQueue {
 
     /// 取消任务：排队中的直接标取消；进行中的取消其 Task。
     /// 注意：底层 SFTP 请求没有取消接口，取消只是不再等结果（见文件头注释）。
+    /// 关键：取消后不要立刻从 runningTasks 里删——旧代传输还在收尾，
+    /// 它的完成回调要跑完才算结束；删早了，重试会立刻开新代，两代同跑、
+    /// 旧代的完成回调会把新代的状态改乱（第 2 轮审计 #4）。
+    /// 旧代收尾时 runTransfer 末尾会自己删 + pump，排队的重试那时才启动。
     func cancel(id: UUID) {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
         switch tasks[index].status {
@@ -167,7 +193,6 @@ final class TransferQueue {
         default:
             break
         }
-        runningTasks.removeValue(forKey: id)
     }
 
     /// 失败 / 已取消的任务重试：清进度、回排队、重新 pump。
@@ -186,7 +211,22 @@ final class TransferQueue {
     }
 
     /// 清掉已完成 / 已失败 / 已取消的任务（进行中的不动）。
+    /// (第 12 轮 R12-N02) 顺手清掉这些任务的临时文件：以前只删任务结构，
+    /// 批量下载完的文件永久留在 tmp UUID 子目录里，“清除已完成”名不副实。
+    /// 只删落在临时目录里的 localURL——uploadLocalFile（Documents 里的源文件）
+    /// 是直接进队列的，删了等于删用户文件；直传中转文件已有自己的 defer，
+    /// 这里重复删只是 try? 无害。父目录只在它是 tmp 下的子目录且已空时才删。
     func clearFinished() {
+        let tmp = FileManager.default.temporaryDirectory
+        for task in tasks where !task.isActive {
+            guard task.localURL.path.hasPrefix(tmp.path + "/") else { continue }
+            try? FileManager.default.removeItem(at: task.localURL)
+            let parent = task.localURL.deletingLastPathComponent()
+            if parent != tmp,
+               (try? FileManager.default.contentsOfDirectory(atPath: parent.path))?.isEmpty == true {
+                try? FileManager.default.removeItem(at: parent)
+            }
+        }
         tasks.removeAll { !$0.isActive }
     }
 
@@ -196,13 +236,18 @@ final class TransferQueue {
     private func pump() {
         let runningCount = tasks.filter { $0.status == .running }.count
         guard runningCount < Self.maxConcurrentTransfers else { return }
-        guard let next = tasks.first(where: { $0.status == .queued }) else { return }
+        // 只启动“没有在跑代次”的排队任务：刚取消的任务旧代还在收尾时跳过它，
+        // 等旧代结束（runTransfer 末尾的 pump）再启动重试，避免两代同跑、
+        // 旧代完成回调改乱新代状态（第 2 轮审计 #4）。其他任务不受影响。
+        guard let next = tasks.first(where: { $0.status == .queued && runningTasks[$0.id] == nil }) else { return }
         start(next)
         // 刚启动了一个，递归看还能不能再启动一个（最多 2 个）。
         pump()
     }
 
     private func start(_ task: TransferTask) {
+        // 双重保险：同一 id 已有在跑的代次时不开新代（pump 已过滤，这里防直接调用）。
+        guard runningTasks[task.id] == nil else { return }
         guard let index = tasks.firstIndex(where: { $0.id == task.id }) else { return }
         tasks[index].status = .running
         // Task.detached：传输本身在后台跑，不占主线程；

@@ -123,6 +123,9 @@ struct JumpHostPickerView: View {
     @Query(sort: [SortDescriptor(\Server.group), SortDescriptor(\Server.name)])
     private var servers: [Server]
 
+    /// 第 5 轮 U-17：空态“添加服务器”按钮的 sheet 状态。
+    @State private var showAddServer = false
+
     var body: some View {
         List(servers) { server in
             NavigationLink {
@@ -149,8 +152,19 @@ struct JumpHostPickerView: View {
                 ContentUnavailableView(
                     "还没有服务器",
                     systemImage: "server.rack",
-                    description: Text("先添加一台服务器，再为它设置跳板机。"))
+                    description: Text("先添加一台服务器，再为它设置跳板机。"),
+                    // 第 5 轮 U-17：空态只有文案没有入口，内联“添加服务器”按钮。
+                    actions: {
+                        Button("添加服务器") {
+                            showAddServer = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.mistAccent)
+                    })
             }
+        }
+        .sheet(isPresented: $showAddServer) {
+            AddServerView(server: nil)
         }
     }
 }

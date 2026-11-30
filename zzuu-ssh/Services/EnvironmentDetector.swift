@@ -113,9 +113,13 @@ enum EnvironmentDetector {
     /// 当中文原因展示）；命令本身在远端失败（如文件缺失）不抛错，
     /// 对应字段留 nil，调用方展示“未知”。
     static func detect(server: Server) async throws -> EnvironmentSnapshot {
+        // (第 12 轮 R12-N10) 传 30 秒短超时（与前台轮询同款）：以前走 exec
+        // 默认 600 秒，死服务器上最长干等 600 秒，检测页又没有取消路径。
+        // 检测命令只是几条 cat / command -v，30 秒绰绰有余。
         let (output, _) = try await SSHConnectionManager.shared.exec(
             server: server,
-            command: Self.detectCommand
+            command: Self.detectCommand,
+            timeoutSeconds: 30
         )
         // 解析放后台线程（.utility）。
         return await Task.detached(priority: .utility) {
@@ -142,7 +146,7 @@ enum EnvironmentDetector {
         "echo __ZZUU_MEM__",
         "grep -m1 MemTotal /proc/meminfo 2>/dev/null",
         "echo __ZZUU_DISK__",
-        "df -k / 2>/dev/null | tail -n 1",
+        "df -kP / 2>/dev/null | tail -n 1",
         "echo __ZZUU_TOOLS__",
         "for t in docker nginx node nodejs python3 python git dnf yum apt-get apk; do command -v $t >/dev/null 2>&1 && echo \"$t:yes\" || echo \"$t:no\"; done",
         "echo __ZZUU_END__",
@@ -256,6 +260,10 @@ enum EnvironmentDetector {
     }
 
     /// df 数据行：第二列是总量（KB）→ GB，保留 1 位小数。
+    /// 命令用 `df -kP`（POSIX 格式）：设备名再长也不换行，数据行一定是
+    /// “设备 总量 已用 可用 …”；旧写法 `df -k` 在长设备名时把设备名换到
+    /// 单独一行，tail 取到的末行以数字开头，fields[1] 就变成“已用”而不是
+    /// 总量，静默报小一个数的磁盘（第 2 轮审计 #16）。
     private static func parseDiskTotal(_ text: String) -> Double? {
         for line in text.components(separatedBy: "\n") {
             let fields = line.split(separator: " ", omittingEmptySubsequences: true)

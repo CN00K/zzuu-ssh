@@ -60,7 +60,10 @@ public final class JumpHostStore {
     /// （ServerStore.delete 是另一个工人的文件，这里只提供接口，
     /// 接线由协调人决定——不自动 hook，避免跨工人文件互相改。）
     func prune(serverID: UUID) {
-        for key in chains.keys {
+        // (第 12 轮 R12-N03) 先快照再遍历：以前在遍历 chains.keys 的同时调
+        // removeValue 改字典结构，轻则某条链被跳过漏清，重则触发运行时的
+        // 迭代检查。语义与调用位置一字不动。
+        for key in Array(chains.keys) {
             chains[key]?.removeAll { $0 == serverID }
             if chains[key]?.isEmpty == true {
                 chains.removeValue(forKey: key)

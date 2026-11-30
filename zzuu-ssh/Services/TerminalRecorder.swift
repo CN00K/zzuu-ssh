@@ -163,7 +163,13 @@ final class TerminalRecorder {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyy-MM-dd-HHmmss"
-            let url = directory.appendingPathComponent("\(formatter.string(from: startedAt)).cast")
+            // (第 11 轮 N08) 固定 en_US_POSIX：跟随系统 locale 时非拉丁数字
+            // locale 下会产出非 ASCII 数字文件名。
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            // (第 11 轮 N05) 文件名后加 8 位 UUID：以前只有秒精度，两路会话
+            // 同秒停录时后写的文件静默覆盖先写的那份。listRecordings 按
+            // createdAt 排序、不解析文件名，改名不影响排序与回放。
+            let url = directory.appendingPathComponent("\(formatter.string(from: startedAt))-\(UUID().uuidString.prefix(8)).cast")
             var lines: [String] = []
             let header: [String: Any] = [
                 "version": 2,

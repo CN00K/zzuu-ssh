@@ -10,7 +10,9 @@
 //  `Citadel.SFTPError` / `Citadel.SFTPFile` 显式限定。
 //
 //  线程模型：本类不是 Sendable（与 v1 一致），只在主线程持有；
-//  传输在 `Task.detached(.utility)` 里做（沿用 v1 的写法），
+//  传输直接跑在调用方的 Task 里（不包 Task.detached——detached 会切断
+//  调用方的取消信号，取消后底层仍会跑完；第 2 轮审计 #6），循环里每块
+//  查一次取消，取消时抛 CancellationError（原样抛，不映射成普通错误）。
 //  回调（progress）回到主线程再调。
 //
 //  已知差异（v1 → v2，见任务汇报）：
@@ -75,13 +77,24 @@ public final class SFTPClient {
         let entries = names
             .flatMap(\.components)
             .filter { $0.filename != "." && $0.filename != ".." }
-            .map { component -> SFTPEntry in
+            .compactMap { component -> SFTPEntry? in
+                // (第 14 轮 M01) 文件名清洗成单组件：恶意/被入侵的服务器可能在
+                // 名字里塞 `/` 或 `..`（如 `../../../Library/Preferences/xxx.plist`），
+                // 下游 6 处本地拼路径点（下载、分享、编辑器、预览、移到 Documents、
+                // 拖出）全无清洗，会往沙箱内任意位置写文件——最锋利的是覆盖偏好
+                // 设置 plist 关掉生物锁、打开 OSC 52 开关。只清洗本地显示/拼路径
+                // 用的 name，远端 path 仍用原名（服务器侧自己解析，不关本地事）；
+                // 洗出来是空串或 `.`/`..` 的条目直接丢弃。清洗后两个不同远端名
+                // 可能撞成同一本地名（如 `a/b` 与 `b`）：下载走每任务 UUID 子目录
+                //（R2 #7）不覆盖，移到 Documents 时同名加后缀兜底。
+                let safeName = URL(fileURLWithPath: component.filename).lastPathComponent
+                guard !safeName.isEmpty, safeName != ".", safeName != ".." else { return nil }
                 let attrs = component.attributes
                 let permissions = attrs.permissions ?? 0
                 let fileType = permissions & 0o170000  // S_IFMT
                 let parent = path.hasSuffix("/") ? path : path + "/"
                 return SFTPEntry(
-                    name: component.filename,
+                    name: safeName,
                     path: parent + component.filename,
                     isDirectory: fileType == 0o040000,
                     isSymlink: fileType == 0o120000,
@@ -104,22 +117,42 @@ public final class SFTPClient {
         try await download(remotePath: remotePath, to: localURL, progress: nil)
     }
 
+    /// (第 12 轮 R12-N02) 删掉 localURL 所在的父目录——仅当它是临时目录下
+    /// 的子目录且已空时（队列下载的独占 UUID 子目录；半成品文件刚删完，
+    /// 目录是空的）。父目录就是临时目录本身时（如分享/编辑器的直下文件）
+    /// 不动；非空时也不动，不误删别的文件。
+    private static func removeEmptyParentDirIfNeeded(for localURL: URL) {
+        let tmp = FileManager.default.temporaryDirectory
+        let parent = localURL.deletingLastPathComponent()
+        guard parent != tmp,
+              (try? FileManager.default.contentsOfDirectory(atPath: parent.path))?.isEmpty == true
+        else { return }
+        try? FileManager.default.removeItem(at: parent)
+    }
+
     /// 带进度的下载：`progress(已传字节, 总字节)`，总字节未知时传 -1。
     /// 回调在主线程调用（TransferQueue 在主线程更新 UI）。
+    /// 取消：直接跑 impl（不包 Task.detached，否则取消信号传不进去，
+    /// 第 2 轮审计 #6）；CancellationError 原样抛，不映射。
     func download(
         remotePath: String,
         to localURL: URL,
         progress: ((Int64, Int64) -> Void)?
     ) async throws {
-        try await Task.detached(priority: .utility) {
-            do {
-                try await self.downloadImpl(remotePath: remotePath, to: localURL, progress: progress)
-            } catch {
-                // 失败时删除本地半成品文件（与 v1 相同）。
-                try? FileManager.default.removeItem(at: localURL)
-                throw Self.mapCitadelError(error, path: remotePath)
-            }
-        }.value
+        do {
+            try await self.downloadImpl(remotePath: remotePath, to: localURL, progress: progress)
+        } catch is CancellationError {
+            // 取消：删本地半成品（与失败一致），原样抛 CancellationError，
+            // 让调用方（TransferQueue）能认出这是取消、不是失败。
+            try? FileManager.default.removeItem(at: localURL)
+            Self.removeEmptyParentDirIfNeeded(for: localURL)
+            throw
+        } catch {
+            // 失败时删除本地半成品文件（与 v1 相同）。
+            try? FileManager.default.removeItem(at: localURL)
+            Self.removeEmptyParentDirIfNeeded(for: localURL)
+            throw Self.mapCitadelError(error, path: remotePath)
+        }
     }
 
     private func downloadImpl(
@@ -134,7 +167,9 @@ public final class SFTPClient {
         let total: Int64
         do {
             let attrs = try await file.readAttributes()
-            total = attrs.size.map { Int64($0) } ?? -1
+            // (第 8 轮 L-05) UInt64 → Int64 直接转会 trap：服务端谎报/异常报出
+            // 大于 Int64.max 的大小时崩溃，且不在任何 do/catch 的保护内。
+            total = attrs.size.map { Int64(clamping: $0) } ?? -1
         } catch {
             total = -1
         }
@@ -152,9 +187,12 @@ public final class SFTPClient {
         var offset: UInt64 = 0
         var transferred: Int64 = 0
         while true {
+            // 取消点：调用方取消时在这里停下、抛 CancellationError，
+            // 不再继续读下一块（第 2 轮审计 #6）。
+            try Task.checkCancellation()
             // 空 ByteBuffer 即 EOF（SFTPFile.swift L244 实读，ae8562f），
             // 不是错误；readAll() 禁用（整文件进内存）。
-            let buffer = try await file.read(from: offset, length: Self.chunkSize)
+            let buffer = try await file.read(from: offset, length: UInt32(Self.chunkSize))
             if buffer.readableBytes == 0 { break }
             var mutable = buffer
             let data = mutable.readData(length: mutable.readableBytes) ?? Data()
@@ -176,18 +214,25 @@ public final class SFTPClient {
     }
 
     /// 带进度的上传：`progress(已传字节, 总字节)`；总字节就是本地文件大小。
+    /// 取消：直接跑 impl（不包 Task.detached，否则取消信号传不进去，
+    /// 第 2 轮审计 #6）；CancellationError 原样抛，不映射。
+    /// (第 8 轮 M-05) 上传先写同目录的临时文件，传完改名覆盖目标：
+    /// 以前 open 时直接 [.truncate] 目标，传一半中断（挂起/杀掉/断网）
+    /// 就把远端原文件毁成 0 字节或删掉；现在失败只删临时文件，原文件
+    /// 全程不动。临时文件与目标同目录（rename 跨目录不一定支持，同目录
+    /// 改名才是原子的）。失败清理在 uploadImpl 里。
     func upload(
         localURL: URL,
         to remotePath: String,
         progress: ((Int64, Int64) -> Void)?
     ) async throws {
-        try await Task.detached(priority: .utility) {
-            do {
-                try await self.uploadImpl(localURL: localURL, to: remotePath, progress: progress)
-            } catch {
-                throw Self.mapCitadelError(error, path: remotePath)
-            }
-        }.value
+        do {
+            try await self.uploadImpl(localURL: localURL, to: remotePath, progress: progress)
+        } catch is CancellationError {
+            throw
+        } catch {
+            throw Self.mapCitadelError(error, path: remotePath)
+        }
     }
 
     private func uploadImpl(
@@ -201,28 +246,60 @@ public final class SFTPClient {
         defer { try? handle.close() }
         let attributes = try FileManager.default.attributesOfItem(atPath: localURL.path)
         let total = Int64((attributes[.size] as? NSNumber)?.int64Value ?? 0)
-        // README 的写文件例子就是 [.read, .write, .forceCreate]；
-        // .truncate 是否存在未确认（v3 CI 核对）：没有它时，覆盖一个
-        // 更长的文件可能留下旧文件尾部——属于已知风险，见任务汇报。
-        let file = try await sftp.openFile(filePath: remotePath, flags: [.read, .write, .forceCreate])
+        // (第 8 轮 M-05) 上传目标是临时文件，不是最终路径：[.write, .create,
+        // .truncate] 截的是临时文件，全程不碰原文件；传完再 rename 覆盖。
+        // 临时文件与目标同目录（rename 跨目录不一定支持，同目录改名才原子）。
+        let tempPath = remotePath + ".zzuu-part-\(UUID().uuidString)"
+        let file = try await sftp.openFile(filePath: tempPath, flags: [.write, .create, .truncate])
         defer { Task { try? await file.close() } }
-        var offset: UInt64 = 0
-        var transferred: Int64 = 0
-        while true {
-            let chunk = try handle.read(upToCount: Self.chunkSize) ?? Data()
-            if chunk.isEmpty { break }
-            var buffer = ByteBufferAllocator().buffer(capacity: chunk.count)
-            buffer.writeBytes(chunk)
-            try await file.write(buffer, at: offset)
-            offset += UInt64(chunk.count)
-            transferred += Int64(chunk.count)
-            if let progress {
-                let transferred = transferred
-                let total = total
-                await MainActor.run { progress(transferred, total) }
+        do {
+            var offset: UInt64 = 0
+            var transferred: Int64 = 0
+            while true {
+                // 取消点：调用方取消时在这里停下、抛 CancellationError，
+                // 不再继续写下一块（第 2 轮审计 #6）。
+                try Task.checkCancellation()
+                let chunk = try handle.read(upToCount: Self.chunkSize) ?? Data()
+                if chunk.isEmpty { break }
+                var buffer = ByteBufferAllocator().buffer(capacity: chunk.count)
+                buffer.writeBytes(chunk)
+                try await file.write(buffer, at: offset)
+                offset += UInt64(chunk.count)
+                transferred += Int64(chunk.count)
+                if let progress {
+                    let transferred = transferred
+                    let total = total
+                    await MainActor.run { progress(transferred, total) }
+                }
+            }
+            try await file.close()
+        } catch {
+            // 写一半失败（或取消）：半成品只是临时文件，尽力删掉，别留
+            // 一个损坏的文件；原文件全程没动过，绝不能删（第 2 轮审计 #5
+            // 的“失败删半成品”，删的对象从原路径改成临时路径——若还删原
+            // 路径，修出新 bug）。
+            // 清理用 detached：取消时当前 Task 已带取消信号，直接 await
+            // 可能立刻抛 CancellationError 而删不掉；detached 不继承取消信号。
+            await Task.detached { try? await self.sftp.remove(at: tempPath) }.value
+            throw error
+        }
+        // 传完改名覆盖目标。OpenSSH 等主流服务端 rename 直接覆盖；少数
+        // 服务端要求目标不存在才改名，失败时走“删旧 + 改名”的 fallback。
+        // 注意：fallback 里删旧在前、改名在后，改名再失败时原文件已删——
+        // 只在“直接改名失败”的服务端上才走到这里（与以前“还没传就先
+        // truncate 原文件”相比，窗口已大幅缩小）；改名失败本身抛错，临时
+        // 文件尽力清理。
+        do {
+            try await sftp.rename(at: tempPath, to: remotePath)
+        } catch {
+            do {
+                try await sftp.remove(at: remotePath)
+                try await sftp.rename(at: tempPath, to: remotePath)
+            } catch {
+                await Task.detached { try? await self.sftp.remove(at: tempPath) }.value
+                throw Self.mapCitadelError(error, path: remotePath)
             }
         }
-        try await file.close()
     }
 
     // MARK: - 改名 / 删除

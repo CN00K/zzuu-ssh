@@ -1,16 +1,18 @@
 //  zzuu-ssh — 会话 tab 条：各会话标题 + 关闭按钮 + 返回列表
 //
-//  手势归属（v2 定好的分工）：切会话的左右滑手势只挂在这条 tab 条上，
+//  手势归属（v2 定好的分工）：切会话的左右滑手势挂在单个 tab 项上，
 //  终端页内的滑动手势归终端功能工人；容器不在终端区域上加任何手势，
-//  两边不抢。条上没有 ScrollView：横向滚动的手势会跟切 tab 的滑动冲突，
-//  tab 多了先挤一挤（标题截断），滚动以后再说。
+//  两边不抢。第 5 轮审计 U-05：tab 行原来是裸 HStack，多会话/大字号下
+//  末尾 tab 被挤出屏幕点不到；改成横向 ScrollView（活动 tab 自动滚到
+//  可见），左右滑手势随之移到单个 tab 项上——滚动与切 tab 会抢横向拖动，
+//  这是已知取舍：短拖动走滚动，长滑（>60pt）走切 tab。
 import SwiftUI
 
 struct SessionTabBar: View {
     @Environment(TerminalSessionStore.self) private var store
 
-    /// 正在重连的会话 id（容器传进来，tab 上显示转圈）。
-    var connectingID: UUID?
+    /// 正在重连的会话 id 集合（容器传进来，tab 上显示转圈）。
+    var connectingIDs: Set<UUID> = []
     /// 回服务器列表：只把容器滑下去，不卸载、不关会话。
     var onBack: () -> Void
 
@@ -27,17 +29,26 @@ struct SessionTabBar: View {
             .buttonStyle(.plain)
             .accessibilityLabel("返回服务器列表")
 
-            HStack(spacing: 6) {
-                ForEach(store.sessions) { session in
-                    tabItem(session)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(store.sessions) { session in
+                            tabItem(session)
+                                .id(session.id)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .onChange(of: store.activeSessionID) { _, id in
+                    if let id {
+                        withAnimation { proxy.scrollTo(id, anchor: .center) }
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(Color(hex: 0x1C1F28))
-        .simultaneousGesture(swipeGesture)
     }
 
     // MARK: - 单个 tab：标题区点按切换，× 关 tab（两个独立按钮，不嵌套）
@@ -50,10 +61,12 @@ struct SessionTabBar: View {
                 store.activate(id: session.id)
             } label: {
                 HStack(spacing: 4) {
-                    if connectingID == session.id {
+                    if connectingIDs.contains(session.id) {
                         ProgressView()
                             .scaleEffect(0.6)
                             .tint(.white)
+                            // 第 5 轮 U-26：行内转圈补 label（旁边没有文字说明）。
+                            .accessibilityLabel("正在重连")
                     } else if isDisconnected {
                         Image(systemName: "wifi.slash")
                             .font(.caption2)
@@ -92,9 +105,12 @@ struct SessionTabBar: View {
                     lineWidth: 1
                 )
         )
+        // 第 5 轮 U-05：左右滑切会话改挂单个 tab 项（原先挂整条 tab 条，
+        // 与横向 ScrollView 的滚动抢手势，整条挂法已不可用）。
+        .simultaneousGesture(swipeGesture)
     }
 
-    // MARK: - 左右滑切会话（只在 tab 条上，终端区域不挂手势）
+    // MARK: - 左右滑切会话（只在 tab 项上，终端区域不挂手势）
 
     private var swipeGesture: some Gesture {
         DragGesture(minimumDistance: 30, coordinateSpace: .local)

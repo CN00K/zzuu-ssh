@@ -112,16 +112,25 @@ struct RootfsManager {
     /// extraction leaves a small or zero-byte file behind).
     /// Sizes are the shipped ones (busybox 919304, ld-musl 723480);
     /// the minimums leave room for a future Alpine bump.
+    ///
+    /// (第 6 轮审计 I-05) 清单必须覆盖本地终端真正 exec 的两个文件：
+    /// /usr/bin/env（默认命令的第一个词）与 /bin/bash（后装包
+    /// bash=5.2.37-r0）。这两个坏了 boot 照常报 running、终端次次
+    /// spawnFailed 且无自愈——旧清单查不到它们。
     static var criticalGuestFiles: [String] {
         ["bin/sh", "bin/busybox", "lib/ld-musl-aarch64.so.1",
-         "lib/libc.musl-aarch64.so.1", "etc/profile"]
+         "lib/libc.musl-aarch64.so.1", "etc/profile",
+         "usr/bin/env", "bin/bash"]
     }
 
     /// Minimum byte sizes for the two real binaries (0 = any size,
     /// just existence). Symlinks (bin/sh, libc) and the profile are
     /// tiny by design and are only checked for existence.
+    /// (第 6 轮 I-05) bash 是后装的真二进制（约 1MB），加 100_000 下限
+    /// 防截断；/usr/bin/env 是 busybox 的小链接，只查存在。
     static var criticalGuestMinSizes: [String: UInt64] {
-        ["bin/busybox": 500_000, "lib/ld-musl-aarch64.so.1": 500_000]
+        ["bin/busybox": 500_000, "lib/ld-musl-aarch64.so.1": 500_000,
+         "bin/bash": 100_000]
     }
 
     /// True when every critical guest file exists under data/ and
@@ -240,6 +249,8 @@ struct RootfsManager {
                     // and never reinstalls.
                     try restoreLatestUserRootBackup()
                     reportProgress(progress, 1.0)
+                    // (第 6 轮审计 I-12) 安装成功顺手清旧的改名残留。
+                    pruneBrokenInstalls()
                     return .alreadyInstalled
                 }
                 NSLog("RootfsManager: 已安装但缺关键文件（shell/动态链接器/libc/profile），重新解压")
@@ -264,6 +275,9 @@ struct RootfsManager {
                                attributes: [.posixPermissions: 0o700])
         try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tmp) }
+        // (第 6 轮审计 I-10) 解压前先查可用空间，不够就报明确的“磁盘空间
+        // 不足”，不要等写到一半才报通用 ioError。
+        try requireFreeSpace(zipData: zipData)
         try extract(zipData: zipData, to: tmp, progress: progress)
         reportProgress(progress, 0.85)
         // Verify the extracted tree before moving it into place.
@@ -300,6 +314,8 @@ struct RootfsManager {
         // (M-7) Fresh install after a reset: move the /root backup back.
         try restoreLatestUserRootBackup()
         reportProgress(progress, 1.0)
+        // (第 6 轮审计 I-12) 安装成功顺手清旧的改名残留。
+        pruneBrokenInstalls()
         return .installed
     }
 
@@ -400,7 +416,11 @@ struct RootfsManager {
         guard let enumerator = fm.enumerator(atPath: backup.path) else {
             throw RootfsError.ioError("恢复 /root 备份失败：无法枚举备份 \(backup.lastPathComponent)")
         }
-        for case let rel as String in enumerator {
+        // (第 6 轮审计 I-04) 先把枚举结果快照成数组再移动：NSDirectoryEnumerator
+        // 是惰性枚举，循环里 moveItem 移走还没枚举到的条目会让枚举器跳过
+        // 它们，恢复就静默丢文件；最后删备份目录时这些文件就永久没了。
+        let entries = enumerator.allObjects as? [String] ?? []
+        for rel in entries {
             let src = backup.appendingPathComponent(rel)
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: src.path, isDirectory: &isDir) else { continue }
@@ -435,6 +455,16 @@ struct RootfsManager {
         }
         guard rc == 0 else {
             throw RootfsError.ioError("恢复 /root 备份后登记 meta.db 失败 (rc=\(rc))。备份保留在 \(backup.lastPathComponent)，重试 boot 可再试")
+        }
+        // (第 6 轮审计 I-04) 删备份前校验：备份树里还有没移走的文件条目
+        // 就抛错，备份保留、可重试；不校验就删等于把漏恢复的文件永久丢掉。
+        if let leftover = fm.enumerator(atPath: backup.path)?.allObjects as? [String],
+           leftover.contains(where: { rel in
+               let p = backup.appendingPathComponent(rel).path
+               var isDir: ObjCBool = false
+               return fm.fileExists(atPath: p, isDirectory: &isDir) && !isDir.boolValue
+           }) {
+            throw RootfsError.ioError("恢复 /root 备份后仍有文件未移走。备份保留在 \(backup.lastPathComponent)，重试 boot 可再试")
         }
         try? fm.removeItem(at: backup)
         NSLog("RootfsManager: /root 已从备份 %@ 恢复", backup.lastPathComponent)
@@ -531,6 +561,9 @@ struct RootfsManager {
                                attributes: [.posixPermissions: 0o700])
         try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tmp) }
+        // (第 6 轮审计 I-10) 补几个文件也要全量解压到 tmp，磁盘将满时先报
+        // 明确的“磁盘空间不足”。
+        try requireFreeSpace(zipData: zipData)
         try extract(zipData: zipData, to: tmp, progress: nil)
         for rel in missing {
             let src = tmp.appendingPathComponent("data").appendingPathComponent(rel)
@@ -558,8 +591,13 @@ struct RootfsManager {
         // (e.g. "data/bin/bash"): an existing shipped file is only
         // trusted when its size matches. No content hash — size only.
         let shippedSizes = try zipUncompSizes(zipData: zipData)
-        if let enumerator = fm.enumerator(atPath: shippedData.path) {
-            for case let rel as String in enumerator {
+        // (第 6 轮审计 I-04) 枚举先快照成数组再移动：NSDirectoryEnumerator
+        // 是惰性枚举，循环里 moveItem 移走还没枚举到的条目会让枚举器跳过
+        // 它们，补回就静默丢文件。结尾的 criticalFilesPresent() 校验只
+        // 覆盖 7 个关键文件，丢其他文件发现不了。
+        if let enumerator = fm.enumerator(atPath: shippedData.path),
+           let shippedEntries = enumerator.allObjects as? [String] {
+            for rel in shippedEntries {
                 let src = shippedData.appendingPathComponent(rel)
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: src.path, isDirectory: &isDir) else { continue }
@@ -597,14 +635,27 @@ struct RootfsManager {
                 if fm.fileExists(atPath: dst.path, isDirectory: &dstIsDir) {
                     // (N-8) Skip an existing file only when its size
                     // matches the zip; a mismatch is rebuilt below
-                    // (remove + move from tmp). Symlinks and
-                    // directories keep the old skip: a symlink's size
-                    // is its link-target length, not comparable here,
-                    // and a directory shadowing a file name is not a
-                    // truncated file. Files not in the zip (user files)
-                    // are never enumerated here, so never touched.
-                    if isSymlink || dstIsDir.boolValue { continue }
-                    if let expected = shippedSizes["data/" + rel],
+                    // (remove + move from tmp). A symlink's size is
+                    // its link-target length, not comparable here, so
+                    // symlinks keep the old skip. Files not in the zip
+                    // (user files) are never enumerated here, so never touched.
+                    if isSymlink { continue }
+                    if dstIsDir.boolValue {
+                        // (第 17 轮 N02) 目录遮住了出厂文件：以前这里与 symlink
+                        // 并在同一条 continue 里静默跳过，boot 照常报 running，
+                        // 但这个出厂文件（可能只是 git/python3 这类非关键文件，
+                        // 结尾的 criticalFilesPresent 又只验 7 个关键文件）永远
+                        // 补不回来。目录里不可能是出厂文件，只可能是用户后来放
+                        // 的东西或损坏残留；删前记一条告警日志（路径 + 是否非空）
+                        // 再删目录，下面的重建流程把出厂文件移回来。不删的话 boot
+                        // 只能报 broken、让用户整库重置，损失更大。
+                        let contents = (try? fm.contentsOfDirectory(atPath: dst.path)) ?? []
+                        if contents.isEmpty {
+                            NSLog("RootfsManager: 出厂文件 %@ 被空目录遮住，删目录后恢复出厂文件", rel)
+                        } else {
+                            NSLog("RootfsManager: 出厂文件 %@ 被非空目录遮住（内有 %lu 项），删目录后恢复出厂文件", rel, UInt(contents.count))
+                        }
+                    } else if let expected = shippedSizes["data/" + rel],
                        let attrs = try? fm.attributesOfItem(atPath: dst.path),
                        let size = attrs[.size] as? UInt64 {
                         if size == UInt64(expected) { continue }
@@ -682,6 +733,30 @@ struct RootfsManager {
     private static func reportProgress(_ progress: ((Double) -> Void)?, _ fraction: Double) {
         guard let progress else { return }
         DispatchQueue.main.async { progress(fraction) }
+    }
+
+    /// (第 6 轮审计 I-10) 磁盘预检：解压前要求可用空间 ≥ 解压后总量 +
+    /// 64MB 余量。以前整包进内存、磁盘将满时只报通用 ioError；现在先报
+    /// 明确的“磁盘空间不足”。流式哈希与按需解压是结构性改动，延期（见报告）。
+    private static func requireFreeSpace(zipData: Data) throws {
+        let sizes = try zipUncompSizes(zipData: zipData)
+        let total = sizes.values.reduce(0) { $0 + UInt64($1) }
+        let needed = total + 64 * 1024 * 1024
+        let free = (try? FileManager.default.attributesOfFileSystem(forPath: ishDirURL.path))?[.systemFreeSize] as? UInt64 ?? 0
+        guard free >= needed else {
+            throw RootfsError.ioError("磁盘空间不足：安装 rootfs 需要约 \(needed / 1_048_576) MB，可用 \(free / 1_048_576) MB")
+        }
+    }
+
+    /// (第 6 轮审计 I-12) 清旧的 `.rootfs-broken-*` 改名残留，只留名字
+    /// 最新的那一份备查；其余 best-effort 删掉。每漏一份就是几百 MB，
+    /// 磁盘越满越容易再漏。安装成功后调用。
+    private static func pruneBrokenInstalls() {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: ishDirURL, includingPropertiesForKeys: nil) else { return }
+        let broken = items.filter { $0.lastPathComponent.hasPrefix(".rootfs-broken-") }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for item in broken.dropLast() { try? fm.removeItem(at: item) }
     }
 
     /// Remove rootfsURL; on failure rename it to
@@ -815,6 +890,14 @@ struct RootfsManager {
         for (index, e) in entries.enumerated() {
             let rel = prefix.isEmpty ? e.name : String(e.name.dropFirst(prefix.count))
             if rel.isEmpty { continue }
+            // (第 6 轮审计 I-11) 拒绝路径穿越：条目名含 ".." 分量或绝对路径
+            // 时，appendingPathComponent 会把文件写到 dest 之外（甚至覆盖
+            // App 沙箱外的文件）。zip 来自自家构建脚本、随包发布、构建时
+            // SHA 已验过，所以只是 low；但校验本身零成本。
+            let parts = rel.split(separator: "/", omittingEmptySubsequences: false)
+            guard !rel.hasPrefix("/"), !parts.contains("..") else {
+                throw RootfsError.corruptZip("zip 条目路径非法：\(e.name)")
+            }
             if e.name.hasSuffix("/") {
                 try fm.createDirectory(at: dest.appendingPathComponent(rel),
                                        withIntermediateDirectories: true)
@@ -939,6 +1022,12 @@ struct RootfsManager {
     }
 
     private static func inflate(_ comp: Data, expectedSize: Int) throws -> Data {
+        // (第 6 轮审计 I-11) expectedSize 直接取自中央目录且未设上限：
+        // 损坏的 zip 写 4GB 会让下面 Data(count:) 一次分配顶爆内存。
+        // rootfs 里最大的单文件远小于 1GB，超限直接报损坏。
+        guard expectedSize >= 0, expectedSize <= 1_000_000_000 else {
+            throw RootfsError.corruptZip("单个文件过大（\(expectedSize) 字节）")
+        }
         var out = Data(count: expectedSize)
         var outLen = 0
         let rc = comp.withUnsafeBytes { (src: UnsafeRawBufferPointer) in

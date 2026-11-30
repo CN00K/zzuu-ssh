@@ -75,6 +75,11 @@
 	<array>
 		<string>fetch</string>
 	</array>
+	<!-- 第 7 轮 H-01：BGAppRefreshTask 的 identifier 必须同时列在这里，否则 BGTaskScheduler.register/submit 不会被系统接纳，后台任务永远无法启动。 -->
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>me.zzuu.ssh.status-alert-refresh</string>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

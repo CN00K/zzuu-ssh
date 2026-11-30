@@ -67,6 +67,10 @@ struct SplitTopBar: View {
                         Text(title)
                             .font(.caption)
                             .lineLimit(1)
+                            // 第 5 轮 U-12：窗格标题是服务器名（可能很长），
+                            // 不封顶会把 7 个按钮挤出屏幕；封 96pt 截断，
+                            // 顶栏只留退出/互换/方向/文件面板/缩放/换会话。
+                            .frame(maxWidth: 96)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
                             .background(
@@ -188,6 +192,19 @@ struct SplitDividerHandle: View {
                 }
         )
         .accessibilityLabel("拖动调整分屏比例")
+        // 第 5 轮 U-13：分隔条只有拖动手势，VoiceOver 用户够不到；
+        // 加可调动作（上下滑动改比例，步进 5%），读出当前比例。
+        .accessibilityValue("分屏比例 \(Int(ratio * 100))%")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                ratio = min(0.75, ratio + 0.05)
+            case .decrement:
+                ratio = max(0.25, ratio - 0.05)
+            @unknown default:
+                break
+            }
+        }
     }
 }
 
@@ -291,6 +308,8 @@ struct SFTPMiniPanelView: View {
             Group {
                 if isLoading {
                     ProgressView()
+                        // 第 5 轮 U-26：文件面板转圈补 label。
+                        .accessibilityLabel("正在加载")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let errorMessage {
                     VStack(spacing: 8) {
@@ -332,8 +351,10 @@ struct SFTPMiniPanelView: View {
         }
         .onDisappear {
             // 只关自己的 SFTP 连接与队列引用，不碰终端会话。
+            // 第 4 轮审计 C-05：sftp 引用本身也要清掉（同 SFTPBrowserView）。
             queue.sftpClient = nil
             sftp?.close()
+            sftp = nil
         }
         .fileImporter(
             isPresented: $showImporter,
@@ -464,6 +485,15 @@ struct SFTPMiniPanelView: View {
         errorMessage = nil
         do {
             let client = try await SSHConnectionManager.shared.openSFTP(server: server)
+            // 第 4 轮审计 C-05：同 SFTPBrowserView，取消后关连接、重入关多余连接。
+            guard !Task.isCancelled else {
+                client.close()
+                return
+            }
+            if sftp != nil {
+                client.close()
+                return
+            }
             sftp = client
             queue.sftpClient = client
             currentPath = try await client.canonicalPath(".")
@@ -478,12 +508,18 @@ struct SFTPMiniPanelView: View {
 
     private func loadCurrentDirectory() async {
         guard let sftp else { return }
+        // 第 4 轮审计 C-13：同 SFTPBrowserView，请求时的 path 与返回后核对，
+        // 旧加载过期直接丢弃。
+        let requestedPath = currentPath
         isLoading = true
         errorMessage = nil
         do {
-            entries = try await sftp.listDirectory(currentPath)
+            let loaded = try await sftp.listDirectory(requestedPath)
+            guard requestedPath == currentPath else { return }
+            entries = loaded
             isLoading = false
         } catch {
+            guard requestedPath == currentPath else { return }
             isLoading = false
             errorMessage = error.localizedDescription
         }

@@ -151,7 +151,13 @@ struct StatusAlertSettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle(title, isOn: isOn)
             HStack(spacing: 12) {
-                Slider(value: value, in: 1...100, step: 1)
+                Slider(value: value, in: 1...100, step: 1) {
+                    // (第 16 轮 N02) 滑块补 label 闭包（照设置页字体滑块的写法）。
+                    // 名字按行给“CPU 告警阈值”而不是与上面的 Toggle 完全重合的
+                    // “CPU”，各读各的才分得清；开关关时滑块是 disabled 的，
+                    // label 在禁用时也能读到（SwiftUI 默认如此，真机确认一次）。
+                    Text("\(title)告警阈值")
+                }
                     .disabled(!isOn.wrappedValue)
                 Text("\(Int(value.wrappedValue))%")
                     .font(.subheadline.monospacedDigit())

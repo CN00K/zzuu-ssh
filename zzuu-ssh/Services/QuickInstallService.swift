@@ -66,6 +66,16 @@ enum QuickInstallTarget: String, CaseIterable, Identifiable {
         case .git: return "git"
         }
     }
+
+    /// 装完验证用的命令：默认 `command -v <二进制>`（只验证命令存在）。
+    /// Docker 例外：二进制在不等于 daemon 在跑，`docker info` 能通才算装好
+    ///（第 2 轮审计 #11；旧写法只查 `command -v docker`，daemon 没起也报装好）。
+    var verifyCommand: String {
+        switch self {
+        case .docker: return "docker info >/dev/null 2>&1"
+        default: return "command -v \(binaryName)"
+        }
+    }
 }
 
 // MARK: - 流式输出缓冲
@@ -79,10 +89,20 @@ final class StreamingOutputBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var text = ""
 
+    /// 上限 1MB（与 runExecStream 的截断同款口径，第 12 轮 R12-N08）：
+    /// 以前 append 只 `text += chunk` 无上限，apt-get update 这类啰嗦输出
+    /// 会经 onOutput 全量进来，runExecStream 的 1MB 截断只管返回的 output、
+    /// 不管回调，buffer 里还攒一份，两份加起来远超 1MB。超过后只留尾部
+    ///（直播日志看尾巴就够了），收尾时 outputLog 仍以完整 output 为准。
+    private static let maxCharacters = 1_000_000
+
     func append(_ data: Data) {
         let chunk = String(decoding: data, as: UTF8.self)
         lock.lock()
         text += chunk
+        if text.count > Self.maxCharacters {
+            text = String(text.suffix(Self.maxCharacters))
+        }
         lock.unlock()
     }
 
@@ -113,7 +133,10 @@ enum QuickInstallService {
             }
         case .apk:
             switch target {
-            case .docker: return "apk update && apk add --no-cache docker"
+            // Alpine：apk 装完 docker 不启守护进程，得手动起（OpenRC）；
+            // 起不来也不让整条安装失败（容器里没 OpenRC 也常见），
+            // 验的那步（docker info）会如实报 daemon 没起来（第 2 轮审计 #11）。
+            case .docker: return "apk update && apk add --no-cache docker && (rc-service docker start 2>/dev/null || true)"
             case .nginx: return "apk update && apk add --no-cache nginx"
             case .nodejs: return "apk update && apk add --no-cache nodejs npm"
             case .python: return "apk update && apk add --no-cache python3 py3-pip"
@@ -121,15 +144,18 @@ enum QuickInstallService {
             }
         case .yum:
             switch target {
-            case .docker: return "yum install -y docker"
-            case .nginx: return "yum install -y nginx"
-            case .nodejs: return "yum install -y nodejs npm"
-            case .python: return "yum install -y python3 python3-pip"
+            // CentOS 7 默认源没有 nginx / nodejs / python3-pip，得先装 EPEL
+            //（第 2 轮审计 #11；老大 2 号机就是 CentOS 7）。
+            // epel-release 已装时这一步是空操作，不报错。
+            case .docker: return "yum install -y docker && (systemctl start docker 2>/dev/null || true)"
+            case .nginx: return "yum install -y epel-release && yum install -y nginx"
+            case .nodejs: return "yum install -y epel-release && yum install -y nodejs npm"
+            case .python: return "yum install -y epel-release && yum install -y python3 python3-pip"
             case .git: return "yum install -y git"
             }
         case .dnf:
             switch target {
-            case .docker: return "dnf install -y docker"
+            case .docker: return "dnf install -y docker && (systemctl start docker 2>/dev/null || true)"
             case .nginx: return "dnf install -y nginx"
             case .nodejs: return "dnf install -y nodejs npm"
             case .python: return "dnf install -y python3 python3-pip"
@@ -155,13 +181,18 @@ enum QuickInstallService {
         )
     }
 
-    /// 装完验证：command -v 查二进制在不在。返回 true = 已装好。
-    /// 注意：只验证“命令存在”，不验证服务已启动（如 nginx 需另行启动）。
+    /// 装完验证：跑目标的 verifyCommand，退出码 0 即装好。
+    /// 注意：只验证“命令存在”的是非 Docker 目标；Docker 用 `docker info`，
+    ///  daemon 没起时退出码非 0，会如实报没装好（nginx 这类需手动启动的
+    /// 服务仍只验命令存在，见 description 里的提示）。
     static func verifyInstalled(server: Server, target: QuickInstallTarget) async -> Bool {
         guard let (output, exitCode) = try? await SSHConnectionManager.shared.exec(
             server: server,
-            command: "command -v \(target.binaryName)"
+            command: target.verifyCommand
         ), exitCode == 0 else { return false }
+        // docker info 的输出丢到了 /dev/null，output 为空是正常的，
+        // 只看退出码；command -v 的要输出非空才算找到。
+        if target == .docker { return true }
         return !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }

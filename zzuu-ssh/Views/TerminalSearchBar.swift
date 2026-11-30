@@ -42,6 +42,8 @@ struct TerminalSearchBar: View {
                         .foregroundStyle(Color.white.opacity(0.5))
                 }
                 .buttonStyle(.plain)
+                // 第 5 轮 U-15：清空按钮补 label。
+                .accessibilityLabel("清空搜索")
             }
             Text(countText)
                 .font(.caption)
@@ -59,21 +61,28 @@ struct TerminalSearchBar: View {
             .buttonStyle(.plain)
             .foregroundStyle(Color.white)
             .disabled(query.isEmpty)
+            // 第 5 轮 U-15：上/下一条/关闭补 label。
+            .accessibilityLabel("上一个匹配")
             Button(action: onNext) {
                 Image(systemName: "chevron.down")
             }
             .buttonStyle(.plain)
             .foregroundStyle(Color.white)
             .disabled(query.isEmpty)
+            .accessibilityLabel("下一个匹配")
             Button(action: onClose) {
                 Image(systemName: "xmark")
             }
             .buttonStyle(.plain)
             .foregroundStyle(Color.white.opacity(0.7))
+            .accessibilityLabel("关闭搜索")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
+        // 第 5 轮 U-01：白 8% 底色在浅色终端主题下几乎看不见，整条搜索条
+        // 只剩淡淡图标；底下垫固定深底，白字成立（与终端顶栏同款做法）。
         .background(Color.white.opacity(0.08))
+        .background(Color.terminalBackground)
         .onAppear { fieldFocused = true }
     }
 

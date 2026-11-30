@@ -499,6 +499,9 @@ typedef struct {
     // queue itself (callers are the main-queue lifecycle observers and
     // ISHKernel's public methods — never the governor queue).
     __block BOOL already = NO;
+    // (第 11 轮 N06) 失败标记：定时器创建失败时下面记 started 日志的
+    // 条件须排除失败分支，否则日志先报 disabled、又报 started，自相矛盾。
+    __block BOOL failed = NO;
     dispatch_sync(_governorQueue, ^{
         if (_cpuRunning) { already = YES; return; }
         _cpuRunning = YES;
@@ -518,6 +521,9 @@ typedef struct {
             // NULL source (would crash in _dispatch_source_set_handler).
             _cpuRunning = NO;
             ish_set_timer_tick_hook(NULL);
+            // (第 11 轮 N06) 失败分支置 failed：下面的 started 日志须跳过，
+            // 否则先报 disabled、又报 started，自相矛盾。
+            failed = YES;
             NSLog(@"ISHResourceGovernor: CPU timer source creation failed — "
                   @"background CPU governor disabled");
             return;
@@ -532,7 +538,7 @@ typedef struct {
         });
         dispatch_resume(_cpuTimer);
     });
-    if (!already) {
+    if (!already && !failed) {
         NSLog(@"ISHResourceGovernor: background CPU governor started "
               @"(budget %.0f CPU-s / %.0f s window)", kCpuBudgetSec, kCpuWindowSec);
     }

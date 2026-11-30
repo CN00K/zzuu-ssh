@@ -41,14 +41,15 @@ extension Color {
     /// 次级文字：深色 #A7ADBA / 浅色 #4F5562
     static var mistSecondaryText: Color { adaptive(light: 0x4F5562, dark: 0xA7ADBA) }
 
-    /// 语义色：成功 #337250
-    static var mistSuccess: Color { Color(hex: 0x337250) }
-    /// 语义色：警告 #936123
-    static var mistWarning: Color { Color(hex: 0x936123) }
-    /// 语义色：危险 #A54743
-    static var mistDanger: Color { Color(hex: 0xA54743) }
-    /// 语义色：信息 #2971A7
-    static var mistInfo: Color { Color(hex: 0x2971A7) }
+    /// 语义色：成功——浅色 #337250 / 深色提亮 #5CB98A（深色底正文对比度，
+    /// 第 5 轮审计 U-02：固定深色调在深底上只有约 2–3:1）。
+    static var mistSuccess: Color { adaptive(light: 0x337250, dark: 0x5CB98A) }
+    /// 语义色：警告——浅色 #936123 / 深色提亮 #D9A45B
+    static var mistWarning: Color { adaptive(light: 0x936123, dark: 0xD9A45B) }
+    /// 语义色：危险——浅色 #A54743 / 深色提亮 #D98A86
+    static var mistDanger: Color { adaptive(light: 0xA54743, dark: 0xD98A86) }
+    /// 语义色：信息——浅色 #2971A7 / 深色提亮 #6FA8C9
+    static var mistInfo: Color { adaptive(light: 0x2971A7, dark: 0x6FA8C9) }
 }
 
 extension View {

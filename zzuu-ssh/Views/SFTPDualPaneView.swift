@@ -61,6 +61,7 @@ struct LocalFilesPaneView: View {
     @State private var entries: [SFTPEntry] = []
     @State private var showImporter = false
     @State private var importError: String?
+    @State private var deleteError: String? // (第 19 轮 N05) 本地删文件失败的报错位，与 importError 同款写法
     @State private var deletingEntry: SFTPEntry?
 
     private let documentsRoot: URL = FileManager.default.urls(
@@ -84,6 +85,8 @@ struct LocalFilesPaneView: View {
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        // (第 12 轮 R12-N05) 固定格式加 en_US_POSIX（与 R11-N08 同款）。
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         return formatter
     }()
 
@@ -162,6 +165,14 @@ struct LocalFilesPaneView: View {
         } message: {
             Text(importError ?? "")
         }
+        .alert("删除失败", isPresented: Binding(
+            get: { deleteError != nil },
+            set: { if !$0 { deleteError = nil } }
+        )) {
+            Button("好", role: .cancel) { deleteError = nil }
+        } message: {
+            Text(deleteError ?? "")
+        }
     }
 
     // MARK: - 面包屑（本地路径 + 回上级）
@@ -186,7 +197,8 @@ struct LocalFilesPaneView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(Color.white.opacity(0.04))
+        // 第 5 轮 U-22：白 4% 底色在浅色下几乎不可见，改自适应主色 4%。
+        .background(Color.primary.opacity(0.04))
     }
 
     private var emptyState: some View {
@@ -262,6 +274,9 @@ struct LocalFilesPaneView: View {
                 options: [.skipsHiddenFiles]
             )) ?? []
         }.value
+        // 第 4 轮审计 C-13：本地读虽快，快速切目录仍可能旧结果后回，
+        // 核对目录没变才写 entries。
+        guard dir == currentDir else { return }
         entries = urls.map { entry(for: $0) }.sorted {
             if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
@@ -278,7 +293,7 @@ struct LocalFilesPaneView: View {
             path: url.path,
             isDirectory: values?.isDirectory ?? false,
             isSymlink: false,
-            size: values?.fileSize.map { UInt64($0) },
+            size: values?.fileSize.map { UInt64(clamping: $0) },
             mtime: values?.contentModificationDate,
             permissions: 0
         )
@@ -325,9 +340,16 @@ struct LocalFilesPaneView: View {
 
     private func deleteEntry(_ entry: SFTPEntry) {
         Task {
-            try? await Task.detached(priority: .utility) {
-                try FileManager.default.removeItem(atPath: entry.path)
-            }.value
+            // (第 19 轮 N05) 删失败要报错：以前 try? 静默吞掉，文件还在、用户以为删掉了。
+            // 不复用 importError——它绑的弹框标题是“导入失败”，文案会对不上；另起一个
+            // 同款的 deleteError 位 + “删除失败”弹框（与本页已有的两个弹框同一写法）。
+            do {
+                try await Task.detached(priority: .utility) {
+                    try FileManager.default.removeItem(atPath: entry.path)
+                }.value
+            } catch {
+                deleteError = error.localizedDescription
+            }
             await loadCurrentDirectory()
         }
     }

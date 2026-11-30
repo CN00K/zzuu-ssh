@@ -69,6 +69,16 @@ struct ServerStatusEntry: TimelineEntry {
     let date: Date
     let snapshot: WidgetServerSnapshot?
     let serverCount: Int
+    /// (第 7 轮 M-06) 配置里选了服务器、但缓存里已经没有它（已删/未轮询过）：
+    /// 空状态文案与“还没有服务器状态”区分开，提示重新选择。
+    let serverGone: Bool
+
+    init(date: Date, snapshot: WidgetServerSnapshot?, serverCount: Int, serverGone: Bool = false) {
+        self.date = date
+        self.snapshot = snapshot
+        self.serverCount = serverCount
+        self.serverGone = serverGone
+    }
 }
 
 /// 两个小组件共用一个 Provider：读共享缓存，15 分钟刷新一次时间线
@@ -89,17 +99,21 @@ struct ServerStatusProvider: AppIntentTimelineProvider {
         )
     }
 
-    /// 选中的服务器快照；没选 / 缓存里没有该服务器时回落到第一台；
-    /// 缓存全空时 snapshot 为 nil（视图显示空状态）。
+    /// 选中的服务器快照；没选 / 缓存里没有该服务器时 snapshot 为 nil（视图显示空状态）。
+    /// (第 7 轮 M-06) 以前没选到就回落到第一台：用户以为看的是 A，实际是 B，
+    /// 状态点/数值全是另一台的。现在选了但缓存里没有时不回落，走空状态。
+    /// 没选服务器时仍显示第一台（新用户默认就有内容，这个默认行为不动）。
     private func entry(for configuration: ServerChoiceIntent) -> ServerStatusEntry {
         let snapshots = WidgetServerCache.readAll()
         let selected = configuration.server.flatMap { entity in
             snapshots.first { $0.id == entity.id }
         }
+        let serverGone = configuration.server != nil && selected == nil
         return ServerStatusEntry(
             date: Date(),
-            snapshot: selected ?? snapshots.first,
-            serverCount: snapshots.count
+            snapshot: selected ?? (configuration.server == nil ? snapshots.first : nil),
+            serverCount: snapshots.count,
+            serverGone: serverGone
         )
     }
 }
@@ -149,6 +163,9 @@ private struct ServerStatusWidgetView: View {
     var body: some View {
         Group {
             if let snapshot = entry.snapshot {
+                // (第 7 轮 L-04) 数据超过 30 分钟就显性标旧：数值置灰，
+                // 底部时间后加“数据较旧”，不要只靠一行小字让用户自己发现。
+                let stale = Date().timeIntervalSince(snapshot.updatedAt) > 30 * 60
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
                         Circle()
@@ -166,10 +183,13 @@ private struct ServerStatusWidgetView: View {
                             .lineLimit(1)
                     }
                     statusRow(title: "CPU", percent: snapshot.cpuPercent)
+                        .opacity(stale ? 0.5 : 1)
                     statusRow(title: "内存", percent: snapshot.memoryPercent)
+                        .opacity(stale ? 0.5 : 1)
                     statusRow(title: "磁盘", percent: snapshot.diskPercent)
+                        .opacity(stale ? 0.5 : 1)
                     Spacer(minLength: 0)
-                    Text("更新于 \(snapshot.updatedAt, style: .time)")
+                    Text("更新于 \(snapshot.updatedAt, style: .time)\(stale ? " · 数据较旧" : "")")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.5))
                 }
@@ -177,10 +197,10 @@ private struct ServerStatusWidgetView: View {
             } else {
                 // 无缓存：提示去 App 里连一次服务器（没 widgetURL，点按直接进 App）。
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("还没有服务器状态")
+                    Text(entry.serverGone ? "该服务器已删除或暂无状态" : "还没有服务器状态")
                         .font(.headline)
                         .foregroundStyle(.white)
-                    Text("打开 App 连接一次服务器，这里就会显示 CPU、内存、磁盘。")
+                    Text(entry.serverGone ? "请在小组件设置里重新选择一台服务器。" : "打开 App 连接一次服务器，这里就会显示 CPU、内存、磁盘。")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.6))
                     Spacer(minLength: 0)
@@ -237,15 +257,15 @@ private struct QuickConnectWidgetView: View {
                 }
                 .widgetURL(WidgetDeepLink.connectServer(id: snapshot.id).url)
             } else {
-                // 无缓存：提示去 App 里加服务器（没 widgetURL，点按直接进 App）。
+                // 无缓存：按 serverGone 分两路（中号同款，第 18 轮 N03）。
                 VStack(alignment: .leading, spacing: 6) {
                     Image(systemName: "terminal.fill")
                         .font(.title3)
                         .foregroundStyle(Color(hex: 0x97B1F0))
-                    Text("还没有服务器")
+                    Text(entry.serverGone ? "该服务器已删除或暂无状态" : "还没有服务器")
                         .font(.headline)
                         .foregroundStyle(.white)
-                    Text("打开 App 添加一台服务器。")
+                    Text(entry.serverGone ? "请在小组件设置里重新选择一台服务器。" : "打开 App 添加一台服务器。")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.6))
                     Spacer(minLength: 0)

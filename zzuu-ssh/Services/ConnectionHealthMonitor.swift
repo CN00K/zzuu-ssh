@@ -43,6 +43,11 @@ final class ConnectionHealthMonitor {
     private var lastActivity = Date()
     private var isLocal = false
 
+    /// 探测代次：每次 start/stop 加 1；在途的旧 probe 回来后先核对代次，
+    /// 过期了就丢弃结果，不写 health（第 4 轮审计 C-18：stop 只 cancel
+    /// 句柄，正在跑的 exec 停不掉，旧探测结果盖掉新探测）。
+    private var probeGeneration = 0
+
     /// 用户按键 / 收到输出时调（终端页的 coordinator 里调），刷新空闲计时。
     func noteActivity() {
         lastActivity = Date()
@@ -54,8 +59,10 @@ final class ConnectionHealthMonitor {
         self.server = server
         isLocal = false
         lastActivity = Date()
+        probeGeneration += 1
+        let generation = probeGeneration
         probeTask = Task { [weak self] in
-            await self?.probeLoop()
+            await self?.probeLoop(generation: generation)
         }
     }
 
@@ -63,6 +70,8 @@ final class ConnectionHealthMonitor {
         probeTask?.cancel()
         probeTask = nil
         server = nil
+        // 代次加 1：在途的旧 probe 回来后代次对不上，丢弃结果（C-18）。
+        probeGeneration += 1
         // 停掉时不翻 health：终端页消失了，状态没人看；下次 start 重置。
     }
 
@@ -70,21 +79,25 @@ final class ConnectionHealthMonitor {
 
     /// 探测循环：每 5 秒看一次，空闲满 30 秒才探一次；探完重置空闲计时，
     /// 这样两次探测至少隔 30 秒（不叠加）。
-    private func probeLoop() async {
+    private func probeLoop(generation: Int) async {
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 5 * 1_000_000_000)
             guard !Task.isCancelled, let server else { continue }
             guard Date().timeIntervalSince(lastActivity) >= Self.idleInterval else { continue }
-            await probe(server: server)
+            await probe(server: server, generation: generation)
             // 探完无论成败都把计时清掉，避免失败时 5 秒后立刻再探刷屏。
             lastActivity = Date()
         }
     }
 
-    private func probe(server: Server) async {
+    private func probe(server: Server, generation: Int) async {
         let start = Date()
         do {
-            _ = try await SSHConnectionManager.shared.exec(server: server, command: "true")
+            // (第 13 轮 N04) 传 30 秒短超时（与前台轮询同款）：以前走 exec
+            // 默认 600 秒，死服务器上一次探测最长挂 600 秒，“轻量探测”名不副实。
+            _ = try await SSHConnectionManager.shared.exec(server: server, command: "true", timeoutSeconds: 30)
+            // 旧代的 probe 回来了：丢弃，不写 health（C-18）。
+            guard generation == probeGeneration else { return }
             let roundTrip = Date().timeIntervalSince(start)
             lastRoundTrip = roundTrip
             // 只在状态变化时翻：healthy→healthy 不动，UI 不重绘。
@@ -94,6 +107,7 @@ final class ConnectionHealthMonitor {
                 health = .healthy
             }
         } catch {
+            guard generation == probeGeneration else { return }
             lastRoundTrip = nil
             let message = error.localizedDescription
             if case .failed(let old) = health, old == message {

@@ -12,6 +12,9 @@ import SwiftUI
 struct ServerDetailView: View {
     @Environment(ServerStore.self) private var store
 
+    /// 前台/后台感知（第 9 轮 H-02）：同卡片墙，共用 scenePhase 信号。
+    @Environment(\.scenePhase) private var scenePhase
+
     let server: Server
 
     @State private var statusService = ServerStatusService()
@@ -65,7 +68,10 @@ struct ServerDetailView: View {
         .task {
             snapshot = EnvironmentSnapshot.decode(json: server.environmentSnapshotJSON)
             activityEntries = ActivityLogStore.shared.entries(for: server.id)
-            statusService.startPolling(server: server)
+            // (第 9 轮 H-02) 只在前台启动轮询（同卡片墙；后台启动时不跑）。
+            if scenePhase == .active {
+                statusService.startPolling(server: server)
+            }
             // 没检测过才自动跑一次；有缓存就不重复跑，手动点右上角刷新。
             if snapshot == nil {
                 await refreshEnvironment()
@@ -90,8 +96,25 @@ struct ServerDetailView: View {
                     updatedAt: newStatus.updatedAt))
             }
         }
+        // (第 8 轮 M-01) 轮询失败时 status 不变、上面的 onChange 不触发，
+        // 小组件会一直显示“在线 + 旧数值”；errorMessage 变化时记一笔离线。
+        // 代次安全：fetchOnce 里 errorMessage 的写本身已被 C-04 的代次守卫
+        // 管着，旧代的失败到不了这里。
+        .onChange(of: statusService.errorMessage) { _, newError in
+            if newError != nil {
+                WidgetServerCache.recordOffline(serverID: server.id, name: server.displayTitle, host: server.host, port: server.port)
+            }
+        }
         .onDisappear {
             statusService.stopPolling()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // (第 9 轮 H-02) 切后台即停、回前台即启，同卡片墙。
+            if phase == .background {
+                statusService.stopPolling()
+            } else if phase == .active {
+                statusService.startPolling(server: server)
+            }
         }
         .onChange(of: styleSelection) { _, newStyle in
             server.styleName = newStyle.rawValue
@@ -185,7 +208,7 @@ struct ServerDetailView: View {
                 isLoading: statusService.isLoading,
                 errorMessage: statusService.errorMessage
             )
-            Text("每 10 秒刷新一次，离开本页自动停止。")
+            Text("每 10 秒刷新一次，失败或低电量时自动放慢；离开本页自动停止。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

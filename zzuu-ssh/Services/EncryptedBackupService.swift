@@ -1,8 +1,11 @@
 //  zzuu-ssh — 加密备份导出（v2）：AES-GCM + 口令派生密钥
 //
 //  文件格式（全部拼成一段二进制）：
-//      "ZZU1"（4 字节 magic）+ salt（16 字节随机）+ nonce（12 字节随机）
-//      + AES-GCM 密文（含 16 字节认证 tag，SealedBox.combined 形式）
+//      "ZZU1"（4 字节 magic，前 3 字节 "ZZU" 是标识，最后一位是版本号，
+//      当前为 1；以后升级格式时改这个数字，decrypt 按版本分支）
+//      + salt（16 字节随机）
+//      + AES-GCM 密文（SealedBox.combined：nonce 12 字节 + 密文 + 认证 tag 16 字节；
+//      nonce 只在 combined 里存一份，不再单独存——旧写法还多存了一份用不上的 nonce）
 //  密钥：口令经 PBKDF2-HMAC-SHA256 派生（32 字节，210_000 轮，OWASP 对
 //  SHA256 的建议轮数），盐随文件存。
 //  口令错了：AES-GCM 认证失败，decrypt 抛 wrongPassword，界面显示中文
@@ -29,6 +32,9 @@ enum EncryptedBackupError: Error, LocalizedError {
     case wrongPassword
     /// 文件太短 / magic 不对 / 结构损坏。
     case corruptFile
+    /// magic 对但版本号比当前新：文件本身是好的，只是这个版本的 App 打不开
+    ///（第 8 轮 L-14）。以前一律报 corruptFile，用户可能据此删掉一个完好的备份。
+    case unsupportedVersion
     /// 派生密钥或随机数生成失败（极少见）。
     case cryptoFailure(String)
 
@@ -38,6 +44,8 @@ enum EncryptedBackupError: Error, LocalizedError {
             return "口令不对，请重新输入。"
         case .corruptFile:
             return "备份文件已损坏，打不开。"
+        case .unsupportedVersion:
+            return "备份版本太新，请更新 App 后再导入。"
         case .cryptoFailure(let detail):
             return "加密失败：\(detail)"
         }
@@ -47,8 +55,11 @@ enum EncryptedBackupError: Error, LocalizedError {
 enum EncryptedBackupService {
 
     private static let magic = Data("ZZU1".utf8)
+    /// magic 前 3 字节是标识，最后一位是版本号。
+    private static let magicPrefix = Data("ZZU".utf8)
+    /// 当前格式版本（magic 最后一位）；decrypt 按它分支，别的版本报损坏。
+    private static let currentVersion: UInt8 = UInt8(ascii: "1")
     private static let saltLength = 16
-    private static let nonceLength = 12
     private static let keyLength = 32
     /// PBKDF2 轮数：OWASP 对 HMAC-SHA256 的建议值（210,000）。
     /// 手机上约几百毫秒，只在导入导出时跑一次，不影响列表滚动。
@@ -61,29 +72,35 @@ enum EncryptedBackupService {
         }
         let salt = try randomBytes(count: saltLength)
         let key = try deriveKey(password: password, salt: salt)
-        let nonceData = try randomBytes(count: nonceLength)
-        let nonce = try AES.GCM.Nonce(data: nonceData)
-        let sealed = try AES.GCM.seal(plaintext, using: SymmetricKey(data: key), nonce: nonce)
+        // nonce 由 CryptoKit 随机生成，存在 sealed.combined 里（开头 12 字节），
+        // 不再单独存一份（第 2 轮审计 #13：旧写法多存了一份，decrypt 从没用过）。
+        let sealed = try AES.GCM.seal(plaintext, using: SymmetricKey(data: key))
         guard let combined = sealed.combined else {
             throw EncryptedBackupError.cryptoFailure("加密结果异常。")
         }
         var out = Data()
         out.append(magic)
         out.append(salt)
-        out.append(nonceData)
         out.append(combined)
         return out
     }
 
     /// 加密备份文件数据 → 明文 JSON。口令不对抛 wrongPassword。
     static func decrypt(data: Data, password: String) throws -> Data {
-        guard data.count > magic.count + saltLength + nonceLength,
-              data.prefix(magic.count) == magic else {
+        // magic 前 3 字节是标识，最后一位是版本号：只认当前版本 1，
+        // 别的版本（以后升级格式用）现在打不开，报损坏，不按 v1 硬解
+        //（第 2 轮审计 #12；旧写法只比对整个 "ZZU1"，版本号是死的）。
+        // (第 8 轮 L-14) 标识不对与版本不对分开报：magic 对但版本新时报
+        // unsupportedVersion，别让用户把一个完好的新版备份当损坏删掉。
+        guard data.count > magic.count + saltLength,
+              data.prefix(magicPrefix.count) == magicPrefix else {
             throw EncryptedBackupError.corruptFile
         }
+        guard data[magicPrefix.count] == currentVersion else {
+            throw EncryptedBackupError.unsupportedVersion
+        }
         let salt = data.subdata(in: magic.count..<(magic.count + saltLength))
-        let nonceData = data.subdata(in: (magic.count + saltLength)..<(magic.count + saltLength + nonceLength))
-        let combined = data.subdata(in: (magic.count + saltLength + nonceLength)..<data.count)
+        let combined = data.subdata(in: (magic.count + saltLength)..<data.count)
         let key = try deriveKey(password: password, salt: salt)
         let sealedBox: AES.GCM.SealedBox
         do {

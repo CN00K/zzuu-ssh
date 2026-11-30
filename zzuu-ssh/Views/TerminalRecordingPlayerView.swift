@@ -71,6 +71,9 @@ struct TerminalRecordingPlayerView: View {
     @State private var isPlaying = false
     @State private var speed: Double = 1
     @State private var playTask: Task<Void, Never>?
+    /// 第 5 轮 U-27：seek 防抖代数——快速拖动时多次 seek 各起一个后台
+    /// 拼接任务，只有最新一代的结果才写回 displayedText。
+    @State private var seekGeneration = 0
     @State private var shareURL: URL?
 
     private var duration: Double { cast?.duration ?? 0 }
@@ -114,10 +117,12 @@ struct TerminalRecordingPlayerView: View {
                     } label: {
                         Image(systemName: "square.and.arrow.up")
                     }
+                    // (第 16 轮 N01) 纯图标按钮补 label。
+                    .accessibilityLabel("分享录制")
                     .disabled(cast == nil)
                 }
             }
-            .task { load() }
+            .task { await load() }
             .onDisappear { stopPlayback() }
             .sheet(item: Binding(
                 get: { shareURL.map { ShareURLBox(url: $0) } },
@@ -135,7 +140,11 @@ struct TerminalRecordingPlayerView: View {
             Slider(value: Binding(
                 get: { currentTime },
                 set: { seek(to: $0) }
-            ), in: 0...max(duration, 0.01))
+            ), in: 0...max(duration, 0.01)) {
+                // (第 16 轮 N02) 滑块补 label 闭包（照设置页字体滑块的写法），
+                // 只加这一处、不再叠一个 .accessibilityLabel（会重复读两遍）。
+                Text("播放进度")
+            }
             .tint(.mistAccent)
             HStack {
                 Text(formatTime(currentTime))
@@ -151,6 +160,9 @@ struct TerminalRecordingPlayerView: View {
                         .background(Color.mistAccent, in: Circle())
                         .foregroundStyle(Color.white)
                 }
+                // (第 16 轮 N01) 播放/暂停是主控按钮，label 按 isPlaying 动态给，
+                // 不要写死——写死会与 R5 U-06“全屏那处按状态给”的同款口径冲突。
+                .accessibilityLabel(isPlaying ? "暂停" : "播放")
                 .buttonStyle(.plain)
                 Spacer()
                 Picker("速度", selection: $speed) {
@@ -160,7 +172,9 @@ struct TerminalRecordingPlayerView: View {
                     Text("4×").tag(4.0)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 180)
+                // 第 5 轮 U-24：固定宽 180 在大字号下会让控制条 HStack 溢出，
+                // 改最大宽，让它在大字号下能缩。
+                .frame(maxWidth: 200)
                 .onChange(of: speed) { _, _ in
                     // 变速：正在播就按新速度从当前位置重播。
                     if isPlaying { restartFromCurrentTime() }
@@ -176,8 +190,13 @@ struct TerminalRecordingPlayerView: View {
 
     // MARK: 播放
 
-    private func load() {
-        guard let loaded = CastFile.load(from: recording.url) else {
+    /// 第 5 轮 U-08：整读 + 逐行 JSON 解析放后台做（.task 在主 actor 上，
+    /// 64MB 录制打开时会冻住整页）；解析完回主线程只写 cast。
+    private func load() async {
+        let loaded = await Task.detached(priority: .userInitiated) {
+            CastFile.load(from: recording.url)
+        }.value
+        guard let loaded else {
             loadError = "录制文件读不出来，可能已损坏"
             return
         }
@@ -188,27 +207,51 @@ struct TerminalRecordingPlayerView: View {
 
     private func play() {
         guard let cast else { return }
-        if currentTime >= duration { seek(to: 0) }
+        // 播到头重播：直接同步复位，不走 seek（seek 的拼串是后台异步的，
+        // 复位后立刻开播会跟 seek 的写回竞态，见第 5 轮 U-27）。
+        if currentTime >= duration {
+            currentTime = 0
+            displayedText = ""
+        }
         isPlaying = true
         playTask?.cancel()
         playTask = Task {
             var index = cast.events.firstIndex(where: { $0.time > currentTime }) ?? cast.events.count
             var lastTime = currentTime
+            // 第 5 轮 U-27：按 100ms 时间窗合批再写主线程——之前每事件一次
+            // MainActor 跳转 + 一次滚到底，事件密集或 4× 速下每秒几十次
+            // 主线程写 + 滚动；合批后每窗最多一次写 + 一次滚动。
+            var pendingText = ""
+            var pendingTime = currentTime
+            var lastFlush = Date()
             while index < cast.events.count, !Task.isCancelled {
                 let event = cast.events[index]
-                let delay = max(0, (event.time - lastTime) / speed)
+                // (第 8 轮 L-04) delay 夹到 0...60 秒：event.time 来自录音文件
+                // JSON，不校验范围；1e999 这类数解码成 inf 时，delay 就是 inf，
+                // UInt64(inf) 会 trap 崩溃（max(0, ...) 挡得住负数与 NaN，
+                // 挡不住 +inf 与天文数字的乘法溢出）。夹取后 inf 按 60 秒等，
+                // NaN 按 0（max 的语义：NaN 比较为假时返回 0）。
+                let delay = min(max(0, (event.time - lastTime) / speed), 60)
                 if delay > 0 {
                     try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 }
                 guard !Task.isCancelled else { return }
-                let text = event.text
-                let time = event.time
-                await MainActor.run {
-                    displayedText += text
-                    currentTime = time
-                }
+                pendingText += event.text
+                pendingTime = event.time
                 lastTime = event.time
                 index += 1
+                let now = Date()
+                if !pendingText.isEmpty,
+                   (now.timeIntervalSince(lastFlush) >= 0.1 || index >= cast.events.count) {
+                    let text = pendingText
+                    let time = pendingTime
+                    await MainActor.run {
+                        displayedText += text
+                        currentTime = time
+                    }
+                    pendingText = ""
+                    lastFlush = now
+                }
             }
             await MainActor.run {
                 isPlaying = false
@@ -232,13 +275,22 @@ struct TerminalRecordingPlayerView: View {
         play()
     }
 
-    /// 跳转：按时间重建文本（事件不多时直接全量拼；事件上万条时会卡一瞬，
-    /// 已知取舍——录制上限 64MB 的极端情况才明显）。
+    /// 跳转：按时间重建文本。第 5 轮 U-08：事件上万条时全量拼接会卡一瞬，
+    /// 拼串放后台算，代数守卫保证快速拖动时只有最新一次的结果写回。
     private func seek(to time: Double) {
         guard let cast else { return }
         pause()
-        currentTime = min(max(0, time), duration)
-        displayedText = cast.text(upTo: currentTime)
+        let clamped = min(max(0, time), duration)
+        currentTime = clamped
+        seekGeneration += 1
+        let generation = seekGeneration
+        Task.detached(priority: .userInitiated) {
+            let text = cast.text(upTo: clamped)
+            await MainActor.run {
+                guard generation == seekGeneration else { return }
+                displayedText = text
+            }
+        }
     }
 
     private func formatTime(_ seconds: Double) -> String {

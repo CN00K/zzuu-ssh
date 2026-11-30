@@ -32,6 +32,24 @@ import Foundation
 import NIO
 import NIOSSH
 
+/// SSHShellSession 自身的错误（与 Citadel 错误分开，调用方按中文文案显示）。
+enum SSHShellSessionError: Error, LocalizedError {
+    /// start() 只能调一次，第二次调抛这个错。
+    case alreadyStarted
+    /// start() 进行中会话被关了（markPerformEntered 时已 closed）。
+    /// 第 4 轮审计 C-09：close 先赢时 start 不能再返回成功。
+    case closed
+
+    var errorDescription: String? {
+        switch self {
+        case .alreadyStarted:
+            return "会话已启动，不能重复启动。"
+        case .closed:
+            return "会话已关闭。"
+        }
+    }
+}
+
 /// 一条交互式远程 shell：PTY + shell，输出经 `AsyncStream` 按批交给终端页。
 ///
 /// 线程模型：所有 Citadel 调用都在后台 Task 里；`send` / `resize` / `close`
@@ -76,6 +94,8 @@ public final class SSHShellSession: TerminalDataSource {
     private var exitCode: Int?
 
     private var shellTask: Task<Void, Never>?
+    /// start() 是否已调过（只允许一次，与 ISHSession 的 alreadyStarted 同款守卫）。
+    private var started = false
 
     /// 只由 `SSHConnectionManager` 构造：此时 Citadel 连接已建好，
     /// shell 通道由 `start()` 里的 withPTY 再开。
@@ -93,7 +113,15 @@ public final class SSHShellSession: TerminalDataSource {
 
     /// 进 withPTY 开 shell，成功后才返回（writer 已就绪，send 可直接用）。
     /// PTY 参数照搬 v1：xterm-256color，初始 80x24，terminalModes 默认空。
+    /// 只允许调一次：第二次调直接抛错（第 2 轮审计 #20）——重复 start 会再开
+    /// 一个 shell，两个 shellTask 抢 startResult / startContinuation。
     func start(cols: Int = 80, rows: Int = 24) async throws {
+        let firstStart = locked {
+            guard !started else { return false }
+            started = true
+            return true
+        }
+        guard firstStart else { throw SSHShellSessionError.alreadyStarted }
         shellTask = Task { [weak self] in
             await self?.runShell(cols: cols, rows: rows)
         }
@@ -119,9 +147,7 @@ public final class SSHShellSession: TerminalDataSource {
 
     public func send(_ data: Data) {
         guard !data.isEmpty else { return }
-        let writer = locked { self.writer }
-        guard let writer else { return }  // start() 返回后 writer 一定在；未就绪的发送直接丢弃
-        Task {
+        enqueueOutbound { writer in
             var buffer = ByteBufferAllocator().buffer(capacity: data.count)
             buffer.writeBytes(data)
             try? await writer.write(buffer)
@@ -129,10 +155,60 @@ public final class SSHShellSession: TerminalDataSource {
     }
 
     public func resize(cols: Int, rows: Int) {
-        let writer = locked { self.writer }
-        guard let writer else { return }
-        Task {
+        enqueueOutbound { writer in
             try? await writer.changeSize(cols: cols, rows: rows, pixelWidth: 0, pixelHeight: 0)
+        }
+    }
+
+    /// 出站串行化（第 4 轮审计 C-02）：每次 send/resize 都链到上一次写
+    /// 完成之后再写，保证按键顺序。以前每一次按键起一个无序 Task，
+    /// 背压下后按的键可能先于先按的键到达远端，终端里出现字符错位。
+    /// 链式 Task：每个新写先 await 上一条的 value（已完成的立即返回，
+    /// 不阻塞）；写端已关时 send/resize 直接丢弃（guard writer）。
+    /// 需 CI 编译验证（Task 里捕获非 Sendable 的 writer/work 闭包）。
+    private var outboundTail: Task<Void, Never>?
+
+    /// 出站门的关闭标记（第 8 轮 M-06）：close() 后排队的写直接丢弃。
+    /// 单独一个小对象、不用 self 的字段做代次——出站 Task 里不能强持有
+    /// self（self 还通过 outboundTail 持有 Task，会成环泄漏）；门对象
+    /// 不持有 Task，只记一个“已关”位，Task 只捕获门。
+    /// 队头阻塞（一次写挂住堵死后面全部输入）本次不修：给单次写加超时也
+    /// 拦不住——TaskGroup / 链式 await 都要等挂住的子任务结束，而 Citadel
+    /// 的写是否响应取消未经核实；等 Citadel 行为核实后再定（见报告）。
+    private final class OutboundGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _closed = false
+        var isClosed: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return _closed
+        }
+        func close() {
+            lock.lock()
+            defer { lock.unlock() }
+            _closed = true
+        }
+    }
+    private let outboundGate = OutboundGate()
+
+    private func enqueueOutbound(_ work: @escaping (TTYStdinWriter) async -> Void) {
+        let writer = locked { self.writer }
+        guard let writer else { return }  // start() 返回后 writer 一定在；未就绪的发送直接丢弃
+        let gate = outboundGate
+        // (第 15 轮 N01) 读前驱、建 Task、写新尾收进同一把锁：以前读与写之间
+        // 隔了一次锁外的 Task 创建，两路 send 并发时可能读到同一前驱、并行写，
+        // C-02 的串行链在窗口里失效。Task 初始化本身不同步跑任务体，持锁创建
+        // 是安全的；await 只在任务体内，不进锁。
+        locked {
+            let previous = outboundTail
+            outboundTail = Task {
+                await previous?.value
+                // close() 后排队的写直接丢弃：close 只清 writer 字段时，已创建
+                // 的 Task 闭包里还拿着旧 writer，会往已关通道写（错误被 try? 吞
+                // 掉、看似无害，但属于关闭后仍有 I/O 的泄漏窗口）。
+                guard !gate.isClosed else { return }
+                await work(writer)
+            }
         }
     }
 
@@ -143,6 +219,14 @@ public final class SSHShellSession: TerminalDataSource {
             return
         }
         closed = true
+        // 已关：writer 清掉，后续 send / resize 直接丢弃（第 2 轮审计 #20），
+        // 不再往已关的通道写，也不断着一个无用的写端引用。
+        writer = nil
+        // (第 8 轮 M-06) 关出站门 + 摘掉队尾引用：已排队的 Task 在写之前
+        // 核对门、过期直接丢弃，不再往已关通道写；outboundTail 不再留着
+        // 最后一个已关会话的 Task 引用。
+        outboundGate.close()
+        outboundTail = nil
         lock.unlock()
 
         finishStream()
@@ -218,6 +302,15 @@ public final class SSHShellSession: TerminalDataSource {
     /// perform 入口：记下 writer、唤醒 start()（成功）、标记已进入。
     private func markPerformEntered(writer: TTYStdinWriter) {
         lock.lock()
+        // 第 4 轮审计 C-09：close() 先赢了就别再把 writer 装回去。
+        // 以前这里不查 closed，close 后 perform 进入会把 writer 重新装回，
+        // start() 对一个已关的会话返回成功，tab 看起来“连上了”实际是死的。
+        // 走 completeStart 记失败（只记一次、只恢复一次，与原有守卫一致）。
+        if closed {
+            lock.unlock()
+            completeStart(with: SSHShellSessionError.closed)
+            return
+        }
         self.writer = writer
         performEntered = true
         startResult = .success(())

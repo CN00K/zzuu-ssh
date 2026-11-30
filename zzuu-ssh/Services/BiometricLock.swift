@@ -83,6 +83,9 @@ final class BiometricLock {
             return true
         }
         if isUnlocked { return true }
+        // 第 4 轮审计 C-14：并发调两次会弹两个生物识别框。
+        // 本类是 @MainActor，“检查-设置”之间没有交错窗口，缺的是检查本身。
+        guard !isUnlocking else { return false }
 
         let context = LAContext()
         var error: NSError?
@@ -112,7 +115,7 @@ final class BiometricLock {
         }
     }
 
-    /// 主动上锁（供以后“退到后台即锁”用，v2 不接线，只留接口）。
+    /// 主动上锁（退到后台即锁，ContentView 的 scenePhase 切后台时调）。
     func lock() {
         isUnlocked = false
     }

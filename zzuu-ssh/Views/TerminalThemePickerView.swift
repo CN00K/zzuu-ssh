@@ -95,6 +95,9 @@ struct TerminalThemePickerView: View {
                                 Image(systemName: "ellipsis.circle")
                                     .foregroundStyle(.secondary)
                             }
+                            // (第 16 轮 N01) Menu 的 label 加在 Menu 本体上，里面的
+                            // 条目本来就有文字，不再加。
+                            .accessibilityLabel("预设菜单")
                             .buttonStyle(.plain)
                         }
                     }
@@ -152,7 +155,10 @@ struct TerminalThemePickerView: View {
                     Slider(value: Binding(
                         get: { settings.terminalPadding },
                         set: { settings.terminalPadding = $0 }
-                    ), in: 0...16, step: 1)
+                    ), in: 0...16, step: 1) {
+                        // (第 16 轮 N02) 滑块补 label 闭包（照设置页字体滑块的写法）。
+                        Text("终端内边距")
+                    }
                 }
             }
             .navigationTitle("终端样式")

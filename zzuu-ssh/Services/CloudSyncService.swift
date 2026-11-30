@@ -102,6 +102,11 @@ final class CloudSyncService {
     private static let lastSyncedKey = "zzuu-ssh.cloudSync.lastSynced"
     private static let dirtyAtKey = "zzuu-ssh.cloudSync.dirtyAt"
     private static let pendingDeletesKey = "zzuu-ssh.cloudSync.pendingDeletes"
+    /// (第 14 轮 M02) 上次拉取时“云端密文用本地密钥解不开”的服务器 id 集合。
+    /// 另一台设备用别的密钥加密后，本机读不到旧密钥就地生成新密钥、再以
+    /// .allKeys 覆盖云端密文，会让那台设备永久解不开——pushNow 上传密文前
+    /// 查这个集合，解不开就跳过这条密文记录的上传（只推服务器记录），
+    /// 也不删云端那份密文。拉取时重新核对（解开了或云端已无密文就摘掉）。
 
     /// 同步密钥在 Keychain 里的位置（与 KeychainStore 同一个 service，
     /// account "sync-key"；KeychainStore.swift 不在本工人的可改范围，
@@ -165,6 +170,9 @@ final class CloudSyncService {
     /// 拉取时跳过这些 id 的“复活”（远端还留着旧记录时不把它拉回来）。
     private var pendingDeletes: Set<String> = []
 
+    /// (第 14 轮 M02) 上次拉取时云端密文解不开的服务器 id（字符串，见上）。
+    private var undecryptableSecretIDs: Set<String> = []
+
     private var pushTask: Task<Void, Never>?
 
     private init() {
@@ -172,15 +180,19 @@ final class CloudSyncService {
         self.dirtyAt = Self.loadDateMap(key: Self.dirtyAtKey)
         self.lastSynced = Self.loadDateMap(key: Self.lastSyncedKey)
         self.pendingDeletes = Set(UserDefaults.standard.stringArray(forKey: Self.pendingDeletesKey) ?? [])
+        self.undecryptableSecretIDs = Set(UserDefaults.standard.stringArray(forKey: Self.undecryptableSecretsKey) ?? [])
     }
 
     // MARK: - 接线与开关
 
     /// ServerStore.init 里调一次：记下 store；若开关开着，App 启动时拉一次。
     /// 注意：只在开关开着时拉；开关默认关，首装用户不受影响。
-    func attach(store: ServerStore) {
+    /// (第 8 轮 M-08) deferInitialPull：后台启动时传 true，只记 store、
+    /// 不拉——首次拉取挪到回到前台时由 ServerStore.resumeDeferredStartupWork
+    /// 补跑，别挤占 25 秒后台预算。
+    func attach(store: ServerStore, deferInitialPull: Bool = false) {
         self.store = store
-        if isEnabled {
+        if isEnabled && !deferInitialPull {
             Task { await pullNow() }
         }
     }
@@ -246,6 +258,10 @@ final class CloudSyncService {
         dirtyAt.removeValue(forKey: key)
         lastSynced.removeValue(forKey: key)
         pendingDeletes.insert(key)
+        // (第 15 轮 N04) 服务器删了，集合里关于它的标记也摘掉：拉取时它已
+        // 不在、推送时也不再上传密文，标记再也清不掉，只剩 UserDefaults 里
+        // 一条死条目。pendingDeletes 的记账不动（云端记录等推时再删）。
+        noteSecretDecryptable(true, serverID: serverID)
         persistDateMap(dirtyAt, key: Self.dirtyAtKey)
         persistDateMap(lastSynced, key: Self.lastSyncedKey)
         UserDefaults.standard.set(Array(pendingDeletes), forKey: Self.pendingDeletesKey)
@@ -283,7 +299,15 @@ final class CloudSyncService {
             return
         }
         isSyncing = true
-        defer { isSyncing = false }
+        defer {
+            isSyncing = false
+            // (第 15 轮 N02) 防抖推在拉取进行中被 isSyncing 守卫静默丢掉：
+            // 拉完若还有脏数据，补一次防抖推（1.5 秒后），否则要等下一次本地
+            // 改动或手动同步才上云。syncNow 里也会走这一行，随后它自己的
+            // pushNow 会把脏数据推上云，补推到时无事可推、直接早退，只多一次
+            // accountStatus 轻调用。
+            if !dirtyAt.isEmpty { schedulePush() }
+        }
         do {
             await refreshAvailability()
             guard availability == .available else {
@@ -323,6 +347,35 @@ final class CloudSyncService {
 
         let localByID = Dictionary(uniqueKeysWithValues: store.servers.map { ($0.id, $0) })
 
+        // (第 15 轮 M01) 集合自愈重测：R14 的清除路径只有“远端记录更新时
+        // note(true)”与“推密文成功”，本地改密码后两条都走不到（脏分支
+        // continue、推成功后 lastSynced 已更新），标记一旦进集合就永久残留，
+        // 本地新密码永远不同步到其他设备。每次拉取在这里对集合里的 id 逐条
+        // 用当前密钥试解云端密文——只试解、不写 Keychain（写回本地会破 LWW
+        // 的“本地脏留本地”口径），解得开就摘标记；解不开的留在集合里，行为
+        // 与今天一致。失败不写 lastMessage、不计 undecryptableSecrets。
+        // 遍历用快照数组（note 会改集合，边遍历边改会 trap）。
+        for key in Array(undecryptableSecretIDs) {
+            guard let uuid = UUID(uuidString: key) else { continue }
+            guard let secretRecord = snapshot.secrets[uuid] else {
+                // 云端已无该服务器的密文：没东西可覆盖，摘掉旧标记。
+                noteSecretDecryptable(true, serverID: uuid)
+                continue
+            }
+            var ok = true
+            if let encrypted = secretRecord["encryptedPassword"] as? Data,
+               (try? Self.decryptSecret(encrypted, using: syncKey)) == nil {
+                ok = false
+            }
+            if ok, let encrypted = secretRecord["encryptedPrivateKey"] as? Data,
+               (try? Self.decryptSecret(encrypted, using: syncKey)) == nil {
+                ok = false
+            }
+            if ok {
+                noteSecretDecryptable(true, serverID: uuid)
+            }
+        }
+
         // 1）本地已有的：远端有 → 比新旧；远端没了 → 可能是别处删的。
         for server in store.servers {
             let key = server.id.uuidString
@@ -332,6 +385,9 @@ final class CloudSyncService {
                 if lastSynced[key] != nil && dirtyAt[key] == nil {
                     store.delete(server)
                     lastSynced.removeValue(forKey: key)
+                    // (第 15 轮 N04) 远端删了服务器，集合里关于它的标记也摘掉
+                    //（同 noteLocalDelete 的道理，服务器已不在，标记再也清不掉）。
+                    noteSecretDecryptable(true, serverID: server.id)
                     removed += 1
                 }
                 continue
@@ -347,9 +403,14 @@ final class CloudSyncService {
                 updateServer(server, from: remoteRecord)
                 store.update(server)
                 if let secretRecord = snapshot.secrets[server.id] {
-                    if !applySecret(secretRecord, to: server, syncKey: syncKey) {
+                    let ok = applySecret(secretRecord, to: server, syncKey: syncKey)
+                    noteSecretDecryptable(ok, serverID: server.id)
+                    if !ok {
                         undecryptableSecrets += 1
                     }
+                } else {
+                    // 云端没有该服务器的密文：没东西可覆盖，摘掉旧标记。
+                    noteSecretDecryptable(true, serverID: server.id)
                 }
                 lastSynced[key] = remoteMod
                 applied += 1
@@ -363,9 +424,14 @@ final class CloudSyncService {
             let server = serverFromRecord(record)
             store.add(server)
             if let secretRecord = snapshot.secrets[id] {
-                if !applySecret(secretRecord, to: server, syncKey: syncKey) {
+                let ok = applySecret(secretRecord, to: server, syncKey: syncKey)
+                noteSecretDecryptable(ok, serverID: id)
+                if !ok {
                     undecryptableSecrets += 1
                 }
+            } else {
+                // 云端没有该服务器的密文：没东西可覆盖，摘掉旧标记。
+                noteSecretDecryptable(true, serverID: id)
             }
             lastSynced[key] = record.modificationDate ?? Date()
             added += 1
@@ -387,6 +453,20 @@ final class CloudSyncService {
 
     /// 远端密文 → 本地 Keychain（只在解密成功时写；解不开不碰本地已有密码）。
     /// 返回是否成功写入（无密文记录时也返回 true：本来就没密码要同步）。
+    /// (第 14 轮 M02) 记下本次拉取的解密结果，供 pushNow 查：解不开就进集合，
+    /// 解开了或云端已无密文就摘掉。注意 applySecret 在 Keychain 写失败时也
+    /// 返回 false（与解密失败分不开）：那次 push 会多跳过一次密文上传，下次
+    /// 拉取成功时集合自愈——跳过只保云端密文不被覆盖，不丢本地密码。
+    private func noteSecretDecryptable(_ ok: Bool, serverID: UUID) {
+        let key = serverID.uuidString
+        if ok {
+            undecryptableSecretIDs.remove(key)
+        } else {
+            undecryptableSecretIDs.insert(key)
+        }
+        UserDefaults.standard.set(Array(undecryptableSecretIDs), forKey: Self.undecryptableSecretsKey)
+    }
+
     private func applySecret(_ record: CKRecord, to server: Server, syncKey: SymmetricKey) -> Bool {
         var wrote = true
         if let encrypted = record["encryptedPassword"] as? Data {
@@ -437,8 +517,20 @@ final class CloudSyncService {
             // 主线程读本地（SwiftData + Keychain）拼记录；上传放后台。
             var recordsToSave: [CKRecord] = []
             var recordIDsToDelete: [CKRecord.ID] = []
+            // (第 14 轮 M02) 本次跳过的密文条数，成功后写进 lastMessage。
+            var skippedSecrets = 0
             for server in toUpload {
                 recordsToSave.append(record(for: server))
+                let key = server.id.uuidString
+                if undecryptableSecretIDs.contains(key) {
+                    // 云端已有另一把密钥加密的密文，本地密钥解不开：不上传、
+                    // 也不删云端那份（本地没密码时 else 分支本来会删云端密文，
+                    // 那会毁掉另一台设备的密码——同款缺口，一并挡住），只推
+                    // 服务器记录。本地 Keychain 里的密码不丢；等同步密钥同步
+                    // 到本设备、下次拉取解开后，集合自愈，再推就正常了。
+                    skippedSecrets += 1
+                    continue
+                }
                 if let secretRecord = try Self.secretRecord(for: server, syncKey: syncKey) {
                     recordsToSave.append(secretRecord)
                 } else {
@@ -464,6 +556,15 @@ final class CloudSyncService {
                 lastSynced[key] = record.modificationDate ?? Date()
                 dirtyAt.removeValue(forKey: key)
             }
+            // (第 14 轮 M02) 本次成功上传的密文：云端已是本地密钥加密的了，
+            // 摘掉旧标记（只在上传成功后清，上传失败时集合保留，下次还跳过）。
+            for record in savedRecords where record.recordType == Self.secretRecordType {
+                let name = record.recordID.recordName
+                if name.hasPrefix("secret-") {
+                    undecryptableSecretIDs.remove(String(name.dropFirst("secret-".count)))
+                }
+            }
+            UserDefaults.standard.set(Array(undecryptableSecretIDs), forKey: Self.undecryptableSecretsKey)
             for idString in pendingDeletes {
                 dirtyAt.removeValue(forKey: idString)
             }
@@ -473,6 +574,10 @@ final class CloudSyncService {
             UserDefaults.standard.set(Array(pendingDeletes), forKey: Self.pendingDeletesKey)
             lastSyncAt = Date()
             lastMessage = "已同步到 iCloud。"
+            // (第 14 轮 M02) 跳过的密文要告诉用户：不是没推，是刻意没覆盖。
+            if skippedSecrets > 0 {
+                lastMessage = "已同步到 iCloud。\(skippedSecrets) 台的密码因云端已有另一把密钥加密，未覆盖（等同步密钥同步到本设备后再推）。"
+            }
         } catch {
             lastMessage = Self.friendlyMessage(for: error)
         }
@@ -501,13 +606,12 @@ final class CloudSyncService {
     private nonisolated static func fetchAllRemote() async throws -> RemoteSnapshot {
         // v3 CI 核对：records(matching:) async 版的返回元组
         // （matchResults / queryCursor）与 CKQuery 构造。
+        // 第 3 轮审计 N-02：records(matching:) 只返回一页，cursor 不为空
+        // 要继续拉，否则记录一多就拉不全（远端删了的服务器本地删不掉，
+        // 新设备也拉不全）。翻页直到 cursor 为空。
         let database = privateDatabase()
-        let (serverResults, _) = try await database.records(
-            matching: CKQuery(recordType: serverRecordType, predicate: NSPredicate(value: true))
-        )
-        let (secretResults, _) = try await database.records(
-            matching: CKQuery(recordType: secretRecordType, predicate: NSPredicate(value: true))
-        )
+        let serverResults = try await fetchAllPages(database: database, recordType: serverRecordType)
+        let secretResults = try await fetchAllPages(database: database, recordType: secretRecordType)
         var servers: [UUID: CKRecord] = [:]
         for (id, result) in serverResults {
             if let record = try? result.get(), let uuid = UUID(uuidString: id.recordName) {
@@ -525,6 +629,30 @@ final class CloudSyncService {
             secrets[uuid] = record
         }
         return RemoteSnapshot(servers: servers, secrets: secrets)
+    }
+
+    /// 拉一个 recordType 的全部记录（翻页到 cursor 为空）。
+    /// 需 CI 编译验证：records(continuingMatchFrom:) async 版的签名
+    ///（与 records(matching:) 同款返回元组）。
+    private nonisolated static func fetchAllPages(
+        database: CKDatabase,
+        recordType: String
+    ) async throws -> [(CKRecord.ID, Result<CKRecord, Error>)] {
+        var all: [(CKRecord.ID, Result<CKRecord, Error>)] = []
+        var cursor: CKQueryCursor? = nil
+        repeat {
+            let page: ([(CKRecord.ID, Result<CKRecord, Error>)], CKQueryCursor?)
+            if let cursor {
+                page = try await database.records(continuingMatchFrom: cursor)
+            } else {
+                page = try await database.records(
+                    matching: CKQuery(recordType: recordType, predicate: NSPredicate(value: true))
+                )
+            }
+            all.append(contentsOf: page.0)
+            cursor = page.1
+        } while cursor != nil
+        return all
     }
 
     /// 上传 / 删除一批记录。savePolicy 用 .allKeys：推之前已按 LWW 判定
@@ -636,6 +764,23 @@ final class CloudSyncService {
     /// 返回（密钥，是否已进 iCloud 钥匙串）。
     /// v3 CI 核对：同步项的查询须带 kSecAttrSynchronizableAny，
     /// 否则可能读不到已同步下来的密钥。
+    /// 这把同步密钥是不是真在 iCloud 钥匙串里（可同步项）。
+    /// 读查询用 SynchronizableAny 会同时命中可同步项与本机项，
+    /// 不能只凭“读到数据”就报 shared（第 3 轮审计 S-11：本机项
+    /// 也会读到，若报 shared 用户会误以为新设备能解密云端密码）。
+    /// 用 synchronizable=true 再查一次，查到才是真共享。
+    /// 需真机验证（iCloud 钥匙串开/关两种状态下的实际行为）。
+    private nonisolated static func isSyncKeySynchronizable() -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: syncKeyService,
+            kSecAttrAccount as String: syncKeyAccount,
+            kSecAttrSynchronizable as String: true,
+        ]
+        var item: CFTypeRef?
+        return SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess
+    }
+
     private nonisolated static func loadOrCreateSyncKey() throws -> (key: SymmetricKey, shared: Bool) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -649,7 +794,7 @@ final class CloudSyncService {
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecSuccess,
            let data = item as? Data, data.count == 32 {
-            return (SymmetricKey(data: data), true)
+            return (SymmetricKey(data: data), isSyncKeySynchronizable())
         }
         // 没有：生成一把新的。先尝试可同步存储，失败退本机存储。
         let key = SymmetricKey(size: .bits256)
@@ -674,7 +819,9 @@ final class CloudSyncService {
         var retry: CFTypeRef?
         if SecItemCopyMatching(query as CFDictionary, &retry) == errSecSuccess,
            let data = retry as? Data, data.count == 32 {
-            return (SymmetricKey(data: data), false)
+            // 另一路已写好（errSecDuplicateItem 后的重读）：同样要验
+            // 是不是真可同步，不能默认 false（第 3 轮审计 S-11）。
+            return (SymmetricKey(data: data), isSyncKeySynchronizable())
         }
         throw CloudSyncError.syncKeyUnavailable("写 Keychain 失败。")
     }

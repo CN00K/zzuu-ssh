@@ -128,7 +128,9 @@ struct QuickConnectBar: View {
                     .submitLabel(.go)
                     .onSubmit(connectTapped)
                 SecureField("密码（可选）", text: $password)
-                    .frame(maxWidth: 120)
+                    // 第 5 轮 U-24：固定 maxWidth 120 在大字号下挤不下地址框 +
+                    // 密码框 + 连接按钮，改最小宽 60、最大宽 160，让它能伸缩。
+                    .frame(minWidth: 60, maxWidth: 160)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 Button("连接", action: connectTapped)

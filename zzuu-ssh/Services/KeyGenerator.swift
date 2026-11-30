@@ -77,6 +77,9 @@ enum KeyGenerator {
     static func defaultName(date: Date = Date()) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd"
+        // (第 11 轮 N08) 固定 en_US_POSIX：跟随系统 locale 时非拉丁数字
+        // locale 下会产出非 ASCII 数字的密钥名。
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         return "zzuu-ssh-" + formatter.string(from: date)
     }
 

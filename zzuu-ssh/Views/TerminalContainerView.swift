@@ -20,7 +20,7 @@ struct TerminalContainerView: View {
     @Environment(ServerStore.self) private var serverStore
 
     /// 正在重连的会话 id（占位页的按钮 + tab 条转圈共用）。
-    @State private var connectingID: UUID?
+    @State private var connectingIDs: Set<UUID> = []
     @State private var reconnectError: String?
 
     // MARK: - v3 分屏状态（只加分屏模式，不动单会话的常驻挂载逻辑）
@@ -79,7 +79,7 @@ struct TerminalContainerView: View {
             } else if !settings.isTerminalFullscreen {
                 // 单会话：tab 条原样，只在旁边加一个“分屏”入口（不改 SessionTabBar）。
                 HStack(spacing: 0) {
-                    SessionTabBar(connectingID: connectingID) {
+                    SessionTabBar(connectingIDs: connectingIDs) {
                         sessionStore.isContainerPresented = false
                     }
                     Button {
@@ -424,9 +424,11 @@ struct TerminalContainerView: View {
             Text(session.isLocal ? "本地终端未启动" : "已断开")
                 .font(.subheadline)
                 .foregroundColor(.white.opacity(0.6))
-            if connectingID == session.id {
+            if connectingIDs.contains(session.id) {
                 ProgressView()
                     .tint(.white)
+                    // 第 5 轮 U-26：占位页转圈补 label。
+                    .accessibilityLabel("正在重连")
             } else {
                 Button(session.isLocal ? "启动本地终端" : "重新连接") {
                     reconnect(session: session)
@@ -440,10 +442,12 @@ struct TerminalContainerView: View {
     }
 
     private func reconnect(session: TerminalSessionStore.TerminalSession) {
-        guard connectingID == nil else { return }
-        connectingID = session.id
+        // 第 4 轮审计 C-17：守卫按 tab id（集合），不是全局单值。
+        // 以前重连一个 tab 时另一个 tab 的重连按钮点了没反应。
+        guard !connectingIDs.contains(session.id) else { return }
+        connectingIDs.insert(session.id)
         Task {
-            defer { connectingID = nil }
+            defer { connectingIDs.remove(session.id) }
             do {
                 try await sessionStore.reconnect(id: session.id)
                 if let server = session.server {

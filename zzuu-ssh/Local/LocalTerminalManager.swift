@@ -28,6 +28,10 @@ public final class LocalTerminalManager: TerminalDataSource {
 
     private let lock = NSLock()
     private var closed = false
+    // 第 6 轮审计 I-15：二次调用守卫。同一 manager 调两次 startSession
+    // 会建两个 bash，第二个覆盖 session，第一个失去持有者、deinit 关掉
+    // 它时 onExit 调 finishStream() 把第二个会话的输出流也提前结束了。
+    private var startCalled = false
     private var streamFinished = false
 
     public init() {
@@ -41,10 +45,25 @@ public final class LocalTerminalManager: TerminalDataSource {
     }
 
     /// 启动本地终端：先 boot 内核（已 boot 时幂等返回），再开一个 bash 会话。
-    /// `ISHSession.start` 建议在主队列调，这里用 `MainActor.run` 包起来；
     /// `onOutput` / `onExit` 在 `start` 之前就挂好，不漏第一批输出。
+    /// (第 6 轮 I-03) `ISHSession.start` 现在是 async，executeCommand 本身
+    /// 在后台队列等 spawn，不再钉住主线程；observer 注册与 pid 赋值仍由
+    /// start 内部在主队列做，所以这里直接 await，不用 MainActor.run 包着调。
     public func startSession() async throws {
-        try await ISHRuntime.shared.boot()
+        lock.lock()
+        // 第 6 轮审计 I-15：二次调用直接拒绝（覆盖 session 会误杀第一个
+        // 会话的输出流；见上 startCalled 注释）。
+        guard !startCalled, !closed else {
+            lock.unlock()
+            throw ISHSessionError.alreadyStarted
+        }
+        startCalled = true
+        lock.unlock()
+
+        try await bootWithTimeout(seconds: 180)
+        // Boot 没响应取消（第 4 轮 C-10），这里再检查一次：已取消就直接
+        // 抛 CancellationError，不建会话、不进 running。
+        try Task.checkCancellation()
 
         let ishSession = ISHSession()
         ishSession.onOutput = { [weak self] data in
@@ -55,13 +74,21 @@ public final class LocalTerminalManager: TerminalDataSource {
             self?.onExit?(code)
             self?.finishStream()
         }
-        try await MainActor.run {
-            // 中文键盘（必须）：本地 shell 跑在 C.UTF-8 语言环境下（musl 内置，
-            // 不用装 locale），否则 bash 的 readline 会把中文当单字节处理。
-            try ishSession.start(command: ["/usr/bin/env", "LANG=C.UTF-8", "/bin/bash"], cols: 80, rows: 24)
-        }
+        // 中文键盘（必须）：本地 shell 跑在 C.UTF-8 语言环境下（musl 内置，
+        // 不用装 locale），否则 bash 的 readline 会把中文当单字节处理。
+        try await ishSession.start(command: ["/usr/bin/env", "LANG=C.UTF-8", "/bin/bash"], cols: 80, rows: 24)
 
         lock.lock()
+        // 第 4 轮审计 C-09：赋值前先在锁内查 closed。close() 可能在
+        // start() 返回后、赋值前抢跑（例如 deinit 在后台线程调 close，
+        // 或第 6 轮 I-17 的取消按钮关掉 manager）：
+        // 已关就立即关掉刚建好的会话，不赋值、不泄漏 PTY 位；
+        // 抛 CancellationError 让调用方别建死 tab（启动被中止，不是启动失败）。
+        if closed {
+            lock.unlock()
+            ishSession.close()
+            throw CancellationError()
+        }
         session = ishSession
         lock.unlock()
     }
@@ -100,6 +127,42 @@ public final class LocalTerminalManager: TerminalDataSource {
     }
 
     // MARK: 内部
+
+    /// (第 6 轮审计 I-17) boot 的总超时：rootfs 安装 + bootWithRootPath
+    /// 的 30 秒等待之外没有上层超时，磁盘极慢 / zip 损坏时 startSession
+    /// 会挂起几分钟甚至更久。180 秒总超时，超时后抛 ish_boot_timeout，
+    /// phase 置回 failed；boot 本身不响应取消，仍在后台继续跑（第 4 轮
+    /// C-10 已知），下次重试幂等复用。需 CI 编译验证（带锁守卫的单次 resume）。
+    private func bootWithTimeout(seconds: UInt64) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let lock = NSLock()
+            var resumed = false
+            var timeoutTask: Task<Void, Never>?
+            func resumeOnce(_ result: Result<Void, Error>) {
+                lock.lock()
+                defer { lock.unlock() }
+                guard !resumed else { return }
+                resumed = true
+                // (第 19 轮 N01) 赢的那一路顺手取消超时 Task：boot 几秒就成功时，
+                // 睡眠 Task 不再挂满 180 秒。只取消超时 Task，boot Task 不碰
+                //（超时赢了之后 boot 仍在后台继续跑、重试幂等复用）。
+                timeoutTask?.cancel()
+                continuation.resume(with: result)
+            }
+            Task {
+                do {
+                    try await ISHRuntime.shared.boot()
+                    resumeOnce(.success(()))
+                } catch {
+                    resumeOnce(.failure(error))
+                }
+            }
+            timeoutTask = Task {
+                try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+                resumeOnce(.failure(ISHError(code: "ish_boot_timeout", message: "本地环境启动超时（\(seconds) 秒），请重试")))
+            }
+        }
+    }
 
     private func withSession(_ body: (ISHSession) -> Void) {
         lock.lock()

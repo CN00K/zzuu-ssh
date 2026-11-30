@@ -164,6 +164,11 @@ struct ServerCardView: View {
 
     @State private var statusService = ServerStatusService()
 
+    /// 前台/后台感知（第 9 轮 H-02）：切后台即停轮询，回前台即启；
+    /// 与 ContentView 的 M-08 补跑共用同一个 scenePhase 信号，不另起
+    /// 新的触发机制。
+    @Environment(\.scenePhase) private var scenePhase
+
     private var snapshot: EnvironmentSnapshot? {
         EnvironmentSnapshot.decode(json: server.environmentSnapshotJSON)
     }
@@ -174,6 +179,8 @@ struct ServerCardView: View {
                 Circle()
                     .fill(server.lastKnownReachable ? Color.mistSuccess : Color.gray)
                     .frame(width: 8, height: 8)
+                    // 第 5 轮 U-16：卡片状态点补 label，与列表行同一份文案。
+                    .accessibilityLabel(server.lastKnownReachable ? "上次连通" : "未知")
                 Text(server.displayTitle)
                     .font(.headline)
                     .lineLimit(1)
@@ -225,7 +232,12 @@ struct ServerCardView: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: onOpenDetail)
         .task {
-            statusService.startPolling(server: server)
+            // (第 9 轮 H-02) 后台启动时不轮询：BGTask 拉起若挂载场景，
+            // 卡片 .task 也会跑，N 路轮询挤占 25 秒后台预算；只在前台启动，
+            // 回到前台时由下面的 onChange 补起。
+            if scenePhase == .active {
+                statusService.startPolling(server: server)
+            }
         }
         // v4 状态告警 + 小组件缓存：每次轮询拿到新快照就判断一次阈值
         // （只做比较，不另起轮询），并把快照写进 App Groups 共享缓存供小组件读。
@@ -246,8 +258,29 @@ struct ServerCardView: View {
                     updatedAt: newStatus.updatedAt))
             }
         }
+        // (第 8 轮 M-01) 轮询失败时 status 不变、上面的 onChange 不触发，
+        // 小组件会一直显示“在线 + 旧数值”；errorMessage 变化时记一笔离线。
+        // 代次安全：fetchOnce 里 errorMessage 的写本身已被 C-04 的代次守卫
+        // 管着，旧代的失败到不了这里。
+        .onChange(of: statusService.errorMessage) { _, newError in
+            if newError != nil {
+                WidgetServerCache.recordOffline(serverID: server.id, name: server.displayTitle, host: server.host, port: server.port)
+            }
+        }
         .onDisappear {
             statusService.stopPolling()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // (第 9 轮 H-02) 切后台即停（不清快照，只停节拍）、回前台即启；
+            // start/stop 本身幂等，重复触发不重复起任务。注意：卡片在
+            // NavigationStack 里被详情页盖住时仍挂载（push 时 onDisappear
+            // 是否触发未经真机验证），回前台时它也会重起——与今天
+            // “详情页打开期间卡片照常轮询”的行为相同，不更差。
+            if phase == .background {
+                statusService.stopPolling()
+            } else if phase == .active {
+                statusService.startPolling(server: server)
+            }
         }
     }
 

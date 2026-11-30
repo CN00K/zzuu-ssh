@@ -7,7 +7,7 @@
 //
 //  架构：
 //  - `NWListener`（只绑 127.0.0.1）收本地连接；
-//  - 每条本地连接：`SSHConnectionManager.citadelClient(for:)` 建一条
+//  - 每条本地连接：`SSHConnectionManager.citadelClient(forServerID:)` 建一条
 //    SSH 连接（复用跳板链），再 `createDirectTCPIPChannel` 开一条通道；
 //  - 双向桥 `ForwardConnection`：NWConnection.receive 递归收 → 写 NIO
 //    Channel；NIO 侧 `ForwardToNWHandler.channelRead` → NWConnection.send。
@@ -266,7 +266,9 @@ public final class PortForwardingService {
 
     /// 全部停止（App 退出 / 设置页离开时用）。
     func stopAll() {
-        for id in running.keys {
+        // (第 15 轮 N03) 遍历前先快照 keys：stop 里调 removeValue 改字典，
+        // 边遍历边改会跳过条目或触发迭代检查（与 R12-N03 的 prune 同款）。
+        for id in Array(running.keys) {
             stop(ruleID: id)
         }
     }
@@ -286,11 +288,18 @@ public final class PortForwardingService {
                 nwConnection.cancel()
                 return
             }
+            // 第 4 轮审计 C-08：bridge 在 initialize 闭包里建（见下），
+            // 声明在 do 外，失败时 catch 里能关掉它。
+            var bridge: ForwardConnection?
+            // (第 8 轮 L-12) 刚建的 SSH 连接也记下来：createDirectTCPIPChannel
+            // 失败时 catch 里要关掉它（见下），否则它滞留在 forward.clients
+            // 里、等规则停止才关。
+            var pendingClient: Citadel.SSHClient?
             do {
-                guard let server = SSHConnectionManager.loadServer(id: rule.serverID) else {
-                    throw SSHConnectionError.connectionFailed("服务器已被删除")
-                }
-                let client = try await SSHConnectionManager.shared.citadelClient(for: server)
+                // (第 15 轮 N05) 改走 citadelClient(forServerID:)：loadServer 与
+                // 拍快照在同一线程内完成，不跨线程读 @Model（见 SSHConnectionManager）。
+                let client = try await SSHConnectionManager.shared.citadelClient(forServerID: rule.serverID)
+                pendingClient = client
                 // 每条本地连接一条 SSH 连接：连完记下来，停规则时关。
                 forward.addClient(client)
                 let handler = ForwardToNWHandler()
@@ -298,25 +307,49 @@ public final class PortForwardingService {
                 //（Client.swift L221–244 实读，ae8562f）：
                 // targetHost/targetPort 为目标机，originatorAddress 为
                 // 本地发起端（jump 里写死 fe80::1:22，这里写真实的本地端）。
+                // 第 4 轮审计 C-08：bridge 在 initialize 闭包里建、立刻 attach。
+                // initialize 在通道激活前同步跑，channelRead 再早也拿得到
+                // bridge，不会丢首包；以前是 createDirectTCPIPChannel 返回后
+                // 才 attach，激活后、attach 前到达的首包会被
+                // `guard let bridge else { return }` 丢掉。attach 在 initialize
+                // 里跑（event loop 线程），与 channelRead 同线程，跨线程无锁
+                // 读写的竞态也消失。需 CI 编译验证（initialize 闭包捕获可变
+                // bridge 变量的 Sendable 标注）。
                 let channel = try await client.createDirectTCPIPChannel(using: .DirectTCPIP(
                     targetHost: rule.remoteHost,
                     targetPort: rule.remotePort,
-                    originatorAddress: "127.0.0.1:\(rule.localPort)"
+                    originatorAddress: try SocketAddress(ipAddress: "127.0.0.1", port: rule.localPort)
                 )) { channel in
                     // initialize：通道已装 DataToBufferCodec（Citadel 内部），
                     // handler 直接读写 ByteBuffer。
-                    // v3 CI 核对：createDirectTCPIPChannel 的 initialize 闭包
-                    // 签名——是 (Channel) -> EventLoopFuture<Void> 还是
-                    // async 闭包；这里按“同步加 handler、返回已完成的 future”
-                    // 写，若上游是 async 闭包须改写。
-                    channel.pipeline.addHandler(handler)
+                    // 已核实（Citadel 0.12.1）：initialize 闭包是
+                    // (Channel) -> EventLoopFuture<Void>，同步加 handler、
+                    // 返回已完成的 future 即可。
+                    let b = ForwardConnection(nwConnection: nwConnection, channel: channel)
+                    bridge = b
+                    handler.attach(b)
+                    return channel.pipeline.addHandler(handler)
                 }
-                let bridge = ForwardConnection(nwConnection: nwConnection, channel: channel)
-                handler.attach(bridge)
-                forward.addBridge(bridge)
+                guard let createdBridge = bridge else {
+                    // 通道建好了但 initialize 没跑（不应发生）：关掉，防泄漏。
+                    nwConnection.cancel()
+                    throw SSHConnectionError.connectionFailed("端口转发通道初始化失败。")
+                }
+                forward.addBridge(createdBridge)
                 // NW → SSH：递归收，收到就写通道；收失败/关就关桥。
-                Self.pumpNWToSSH(bridge: bridge)
+                Self.pumpNWToSSH(bridge: createdBridge)
             } catch {
+                // initialize 里建好的 bridge（若有）一并关掉。
+                bridge?.close()
+                // (第 8 轮 L-12) 通道没建起来时，刚建的 SSH 连接也要关掉并
+                // 从 forward.clients 里摘掉，否则滞留到规则停止才关；高频
+                // 失败（目标端口持续拒绝）时会攒出一堆闲置 SSH 连接。
+                // bridge 已建好时不走这里：通道已接管连接的生命周期，关桥
+                // 会连带处理，且 client 已留在 clients 里等 closeAll。
+                if bridge == nil, let failedClient = pendingClient {
+                    forward.removeClient(failedClient)
+                    Task { try? await failedClient.close() }
+                }
                 await MainActor.run {
                     // 只记最近一次错误：监听器本身还活着，下一条连接仍可试。
                     self.lastErrors[rule.id] = "转发失败：\(error.localizedDescription)"
@@ -367,6 +400,16 @@ private final class RunningForward {
         lock.lock()
         defer { lock.unlock() }
         clients.append(client)
+    }
+
+    /// 建通道失败时摘掉刚建的 SSH 连接（第 8 轮 L-12），别等规则停止才关。
+    /// 调用方摘掉后自己关 client；bridge 已建好时不要调（通道已接管连接）。
+    func removeClient(_ client: Citadel.SSHClient) {
+        lock.lock()
+        defer { lock.unlock() }
+        // Citadel.SSHClient 是 class：按对象身份摘。需 CI 编译验证
+        //（若 SSHClient 不是 class，`===` 编不过，改按索引摘）。
+        clients.removeAll { $0 === client }
     }
 
     func addBridge(_ bridge: ForwardConnection) {

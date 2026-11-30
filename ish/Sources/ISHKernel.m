@@ -992,6 +992,9 @@ static void ish_proto_handle_process_exit(struct task *task, int code) {
         int err = become_new_init_child();
         if (err < 0) {
             NSLog(@"ISHKernel: become_new_init_child failed: %d", err);
+            // (第 6 轮审计 I-02) 其余三条失败路径都 discard 注册位，这条漏了：
+            // 不 discard 的话每次失败都永久占一个 PTY 位（上限 8）。
+            [self discardPtySessionRecord:record];
             dispatch_semaphore_signal(started);
             return;
         }
@@ -1126,6 +1129,12 @@ static void ish_proto_handle_process_exit(struct task *task, int code) {
         started, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)));
     if (ok != 0) {
         NSLog(@"ISHKernel: execute start timed out after 10s");
+        // (第 6 轮审计 I-02) 超时也要释放注册位，否则每次超时重试都永久
+        // 占一位。注意：后台 spawn 块可能还在跑，稍后成功会留下一个无
+        // Swift 持有者的孤儿 bash（占一个 guest 进程，不占注册位），
+        // 由 stopGuest 连同其他 pid >= 2 一起杀掉；注册位（上限 8 的
+        // 稀缺资源）先释放是更重要的。
+        [self discardPtySessionRecord:record];
         return -3;
     }
     if (guestPid <= 0) return -4;
@@ -1200,11 +1209,21 @@ static void ish_proto_handle_process_exit(struct task *task, int code) {
     // on device (build 27: force-quit + relaunch still showed
     // ish_boot_reset_flag), leaving the terminal permanently wedged.
     // Now the reset is synchronous and self-healing: stop the guest,
-    // delete the rootfs inline (no async window where the rootfs is
-    // half-deleted), and let the next boot reinstall it from the
+    // wait briefly for the guest processes to actually die, delete the
+    // rootfs inline, and let the next boot reinstall it from the
     // bundled zip via RootfsManager.ensureInstalled. No flag, no
     // relaunch required.
+    // (第 6 轮审计 I-13) 旧注释称“no async window where the rootfs is
+    // half-deleted”不成立：stopGuest 的 SIGKILL 是 dispatch_after(200ms)
+    // 才发的，返回时只发了 SIGTERM，紧接着就同步删整个 rootfs，guest
+    // 仍可能往树里写。所以这里先等 guest 进程数降到 ≤1（只剩 PID 1），
+    // 最多等 1 秒；等不到也继续删，事后 isInstalled 复核 + 下次 boot 的
+    // .ready 检查共同兜底。
     [self stopGuest];
+    for (int i = 0; i < 20; i++) {
+        if ([self guestProcessCount] <= 1) break;
+        [NSThread sleepForTimeInterval:0.05];
+    }
     NSString *rootfs = _rootPath;
     if (rootfs) {
         NSError *error = nil;

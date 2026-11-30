@@ -14,8 +14,8 @@ public enum OpenSSHKeyError: Error, LocalizedError {
     /// 加密私钥：v1 不支持，要用户先用 ssh-keygen -p 去掉口令。
     case encryptedKey
 
-    /// RSA：swift-nio-ssh 没有 RSA 支持（BackingKey 只有 ed25519 / P256 / P384 / P521），
-    /// 不是解析 bug，是库的硬限制。
+    /// RSA：Citadel 用的 Wellz26 fork 支持 RSA，但 v1 产品上只接受
+    /// ed25519 / ECDSA，RSA 一律拒收（不是解析 bug，也不是库的硬限制）。
     case rsaNotSupported
 
     /// SEC1（BEGIN EC PRIVATE KEY）：v1 不接，用户转成 OpenSSH 或 PKCS#8 格式再导。
@@ -31,7 +31,7 @@ public enum OpenSSHKeyError: Error, LocalizedError {
         case .encryptedKey:
             return "加密私钥暂不支持：请先用 ssh-keygen -p 去掉口令，再导入未加密的私钥"
         case .rsaNotSupported:
-            return "v1 不支持 RSA 密钥：swift-nio-ssh 只支持 ed25519 与 ECDSA，请用 ed25519 或 ECDSA 密钥"
+            return "v1 不接受 RSA 密钥：只支持 ed25519 与 ECDSA，请用 ed25519 或 ECDSA 密钥"
         case .sec1NotSupported:
             return "SEC1 格式（BEGIN EC PRIVATE KEY）暂不支持：请用 ssh-keygen -p -m PEM 或 -m PKCS8 转换后再导入"
         case .invalidKey(let detail):

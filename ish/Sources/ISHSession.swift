@@ -99,6 +99,10 @@ public final class ISHSession {
 
   private let kernel = ISHKernel.shared
   private var exitObserver: NSObjectProtocol?
+  /// 第 6 轮审计 I-03：start 在后台等 spawn 时，guest 若瞬间退出，通知
+  /// 可能在 pid 赋值前就投递到主队列——按 pid 过滤会把它丢掉。先按
+  /// 通知里的 pid 暂存，pid 赋值时再核对投递。
+  private var pendingExit: (pid: Int32, code: Int)?
 
   public init() {
     self.id = UUID().uuidString
@@ -115,26 +119,84 @@ public final class ISHSession {
   /// handler before executing, so no output can be missed. Throws
   /// ISHSessionError on failure (including .sessionCapReached past
   /// the 8-session cap, and .notBooted before ISHRuntime.boot()).
-  public func start(command: [String] = ["/usr/bin/env", "LANG=C.UTF-8", "/bin/bash"], cols: Int = 80, rows: Int = 24) throws {
-    guard pid == nil else { throw ISHSessionError.alreadyStarted }
-    guard !isClosed else { throw ISHSessionError.alreadyStarted }
-    kernel.setPtyOutputHandler({ [weak self] data in self?.onOutput?(data) }, forSession: id)
-    var outPid: Int32 = 0
-    let rc = kernel.executeCommand(command, pid: &outPid, sessionId: id,
-                                   fsContext: 0, cols: Int32(cols), rows: Int32(rows))
-    guard rc == 0 else {
-      kernel.setPtyOutputHandler(nil, forSession: id)
-      throw ISHSessionError(returnCode: rc)
+  ///
+  /// (第 6 轮审计 I-03) async：executeCommand 在调用线程上同步等 spawn
+  /// 最长 10 秒，以前 start 跑在主队列，主线程会被钉住 10 秒。现在
+  /// observer 注册与 pid 赋值仍在主队列（保持“通知投递在 pid 赋值之后”
+  /// 的时序），只有 executeCommand 本身放后台队列跑；guest 若在 pid
+  /// 赋值前进退出，通知先暂存（pendingExit），赋值时再按 pid 核对投递。
+  public func start(command: [String] = ["/usr/bin/env", "LANG=C.UTF-8", "/bin/bash"], cols: Int = 80, rows: Int = 24) async throws {
+    // 主队列上的准备工作：守卫、handler、observer 注册（都在 spawn 之前）。
+    try await MainActor.run {
+      guard pid == nil else { throw ISHSessionError.alreadyStarted }
+      guard !isClosed else { throw ISHSessionError.alreadyStarted }
+      kernel.setPtyOutputHandler({ [weak self] data in self?.onOutput?(data) }, forSession: id)
+      // 退出观察者要在 spawn 之前就注册好（第 2 轮审计 #14）：guest 若瞬间退出，
+      // 通知可能在 executeCommand 返回前就发出来，注册晚了会漏掉 onExit。
+      // 闭包在投递时才读 self.pid（按 pid 过滤）；pid 没赋值时先暂存通知，
+      // 赋值时再核对投递（第 6 轮 I-03），不会误判、不会漏接。
+      exitObserver = NotificationCenter.default.addObserver(
+        forName: NSNotification.Name.ISHGuestExited, object: nil, queue: .main
+      ) { [weak self] note in
+        guard let self,
+              let exitedPid = note.userInfo?["pid"] as? NSNumber else { return }
+        let code = (note.userInfo?["code"] as? NSNumber)?.intValue ?? 0
+        let decoded = Int(ISHDecodeWaitStatus(Int32(code)))
+        if let pid = self.pid {
+          guard exitedPid.int32Value == pid else { return }
+          self.onExit?(decoded)
+        } else if self.pendingExit == nil {
+          self.pendingExit = (pid: exitedPid.int32Value, code: decoded)
+        }
+      }
     }
-    pid = outPid
-    exitObserver = NotificationCenter.default.addObserver(
-      forName: ISHGuestExitedNotification, object: nil, queue: .main
-    ) { [weak self] note in
-      guard let self,
-            let exitedPid = note.userInfo?["pid"] as? NSNumber,
-            exitedPid.int32Value == self.pid else { return }
-      let code = (note.userInfo?["code"] as? NSNumber)?.intValue ?? 0
-      self.onExit?(Int(ISHDecodeWaitStatus(Int32(code))))
+    // executeCommand 在后台等 spawn（最长 10 秒），不占主线程。
+    // 需 CI 编译验证（detached 任务捕获 kernel/command/id）。
+    let (rc, outPid): (Int32, Int32) = await Task.detached(priority: .userInitiated) { [kernel, command, id, cols, rows] in
+      var outPid: Int32 = 0
+      let rc = kernel.executeCommand(command, pid: &outPid, sessionId: id,
+                                     fsContext: 0, cols: Int32(cols), rows: Int32(rows))
+      return (rc, outPid)
+    }.value
+    // 回主队列：失败清理或 pid 赋值（都在主队列，与 observer 投递串行）。
+    try await MainActor.run {
+      guard rc == 0 else {
+        kernel.setPtyOutputHandler(nil, forSession: id)
+        if let observer = exitObserver {
+          NotificationCenter.default.removeObserver(observer)
+          exitObserver = nil
+        }
+        pendingExit = nil
+        // 第 6 轮审计 I-02：失败也要释放 PTY 注册位，否则每次失败重试都
+        // 永久占一位（上限 8），几次失败就报 sessionCapReached。
+        // closePtySession 对未知 id 是 no-op；ObjC 侧三条失败路径里已有
+        // discard 的，再调一次也不会 double-free。
+        kernel.closePtySession(id)
+        throw ISHSessionError(returnCode: rc)
+      }
+      // (第 13 轮 M03) spawn 返回后复核 isClosed：启动中点“取消启动”时，
+      // close() 对尚未创建的会话是 no-op，spawn 随后成功却无人再关，
+      // 会留下孤儿 bash + 永久少一个 PTY 位（上限 8）。已关时按失败分支
+      // 同款清理（清 handler + 摘 observer + 丢 pendingExit + 释放 PTY 位），
+      // 再抛错，不赋值 pid、不投递 pendingExit。
+      guard !isClosed else {
+        kernel.setPtyOutputHandler(nil, forSession: id)
+        if let observer = exitObserver {
+          NotificationCenter.default.removeObserver(observer)
+          exitObserver = nil
+        }
+        pendingExit = nil
+        kernel.closePtySession(id)
+        throw ISHSessionError.alreadyStarted
+      }
+      pid = outPid
+      // 暂存的提前退出：是本会话的就投递，不是就丢掉（别的会话的退出）。
+      if let pending = pendingExit {
+        pendingExit = nil
+        if pending.pid == outPid {
+          onExit?(pending.code)
+        }
+      }
     }
   }
 
@@ -178,6 +240,13 @@ public final class ISHSession {
   /// and the exit observer, kills the guest process group, and
   /// unregisters it. Idempotent; never touches pid 1.
   public func close() {
+    // 第 4 轮审计 C-09：start() 约定在主队列调，close() 也要回主队列，
+    // 否则 isClosed/pid 的读写与 start() 竞争。deinit 可能在任意线程
+    // 触发（LocalTerminalManager.deinit → close()），先切回主队列。
+    guard Thread.isMainThread else {
+      DispatchQueue.main.sync { [weak self] in self?.close() }
+      return
+    }
     guard !isClosed else { return }
     isClosed = true
     if let observer = exitObserver {

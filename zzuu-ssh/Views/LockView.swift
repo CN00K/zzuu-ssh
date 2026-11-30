@@ -44,6 +44,8 @@ struct LockView: View {
 
             if lock.isUnlocking {
                 ProgressView()
+                    // 第 5 轮 U-26：解锁转圈补 label。
+                    .accessibilityLabel("正在解锁")
             }
 
             if let message = lock.lastErrorMessage {

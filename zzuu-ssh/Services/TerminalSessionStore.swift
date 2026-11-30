@@ -82,6 +82,22 @@ final class TerminalSessionStore {
             return
         }
         let dataSource = try await SSHConnectionManager.shared.connect(server: server)
+        // 第 4 轮审计 C-10：connect 回来后先查取消。用户已离开页面
+        //（SwiftUI .task 已取消），就别再建 tab，关掉刚建好的连接直接返回。
+        if Task.isCancelled {
+            dataSource.close()
+            return
+        }
+        // await 期间可能有另一路 open() 已建好同服 tab（双击）：复用它，
+        // 关掉自己这路新建的连接，不建重复 tab（第 2 轮审计 #15）。
+        if let existing = sessions.first(where: { !$0.isLocal && $0.server?.id == server.id }) {
+            dataSource.close()
+            activate(id: existing.id)
+            if existing.dataSource == nil {
+                try await reconnect(id: existing.id)
+            }
+            return
+        }
         let session = TerminalSession(
             id: UUID(),
             title: server.displayTitle,
@@ -107,6 +123,21 @@ final class TerminalSessionStore {
         }
         let manager = LocalTerminalManager()
         try await manager.startSession()
+        // 第 4 轮审计 C-10：同 open()，取消了就别建 tab，关掉刚建好的会话。
+        if Task.isCancelled {
+            manager.close()
+            return
+        }
+        // await 期间可能有另一路 openLocal() 已建好本地 tab（双击）：复用它，
+        // 关掉自己这路新建的会话，不建重复 tab（第 2 轮审计 #15）。
+        if let existing = sessions.first(where: { $0.isLocal }) {
+            manager.close()
+            activate(id: existing.id)
+            if existing.dataSource == nil {
+                try await reconnect(id: existing.id)
+            }
+            return
+        }
         let session = TerminalSession(
             id: UUID(),
             title: "本地 · iSH",
@@ -201,26 +232,70 @@ final class TerminalSessionStore {
 
     // MARK: - 重连（容器里“已断开”占位页的按钮、本地 tab 的“重启”都走这里）
 
+    /// 页内重连成功后把新数据源写回 store（第 13 轮 M02）：
+    /// 页内 reconnect() 是旧入口，不走下面的 store.reconnect；不写回时
+    /// store 里留着已关的旧数据源，镜像输入按 store 的目标转发会静默丢进
+    /// 已关会话。只按 id 定位写回（await 期间 tab 可能被关，找不到返回
+    /// false，调用方关掉新建的连接，不沿用旧下标——与 reconnect 同款）。
+    /// - Returns: 是否写回成功（tab 还在）。
+    func replaceDataSource(id: UUID, dataSource: (any TerminalDataSource)?) -> Bool {
+        guard let index = sessions.firstIndex(where: { $0.id == id }) else { return false }
+        sessions[index].dataSource = dataSource
+        return true
+    }
+
     /// 重连一个已断开 / 未启动的 tab：先关掉旧数据源（幂等），再建新的。
     /// 成功后切到这个 tab；失败时抛给调用方，不在这里吞掉。
+    /// (第 6 轮审计 I-14) 失败分支必须把 dataSource 置 nil：以前 startSession
+    /// 抛错后直接走，dataSource 没动，留下一个已关、但非 nil 的 dataSource，
+    /// 占位页只认 dataSource == nil，store 以为已连接、实际已关。
     func reconnect(id: UUID) async throws {
-        guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
+        guard sessions.contains(where: { $0.id == id }) else { return }
         guard !connectingIDs.contains(id) else { return }
         connectingIDs.insert(id)
         defer { connectingIDs.remove(id) }
 
-        let session = sessions[index]
+        // 先按值取一份（isLocal / server 在重连期间不会变），建连放局部变量里；
+        // await 期间用户可能关了别的 tab，sessions 下标会移位，写回时必须按 id
+        // 重新定位，不能沿用 await 之前那个 index（第 2 轮审计 #2）。
+        guard let session = sessions.first(where: { $0.id == id }) else { return }
         session.dataSource?.close()
-        if session.isLocal {
-            let manager = LocalTerminalManager()
-            try await manager.startSession()
-            sessions[index].dataSource = manager
-        } else if let server = session.server {
-            let dataSource = try await SSHConnectionManager.shared.connect(server: server)
-            sessions[index].dataSource = dataSource
-        } else {
+        let newDataSource: (any TerminalDataSource)?
+        do {
+            if session.isLocal {
+                let manager = LocalTerminalManager()
+                try await manager.startSession()
+                newDataSource = manager
+            } else if let server = session.server {
+                newDataSource = try await SSHConnectionManager.shared.connect(server: server)
+            } else {
+                // 既非本地又无 server：没有数据源，写回 nil 即占位态。
+                newDataSource = nil
+            }
+        } catch {
+            // 建连失败：把 dataSource 置 nil（占位页认 nil 显示“已断开”），
+            // 再把错误抛给调用方。
+            if let index = sessions.firstIndex(where: { $0.id == id }) {
+                sessions[index].dataSource = nil
+            }
+            throw error
+        }
+        // (第 6 轮审计 I-14) 与第 4 轮 C-10 同类：open() 有取消检查，
+        // reconnect 没有。已取消就关掉新建的连接、写回 nil，不切 tab。
+        if Task.isCancelled {
+            newDataSource?.close()
+            if let index = sessions.firstIndex(where: { $0.id == id }) {
+                sessions[index].dataSource = nil
+            }
             return
         }
+        guard let index = sessions.firstIndex(where: { $0.id == id }) else {
+            // 本 tab 在建连期间已被关掉：新建的连接没人要，关掉它，
+            // 绝不能写到别的 tab 上。
+            newDataSource?.close()
+            return
+        }
+        sessions[index].dataSource = newDataSource
         activate(id: id)
     }
 

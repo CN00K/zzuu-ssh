@@ -71,6 +71,8 @@ struct SnippetPickerView: View {
                     } label: {
                         Image(systemName: "plus")
                     }
+                    // (第 16 轮 N01) 纯图标按钮补 label。
+                    .accessibilityLabel("新建代码片段")
                 }
             }
             .sheet(isPresented: $showingEditor) {

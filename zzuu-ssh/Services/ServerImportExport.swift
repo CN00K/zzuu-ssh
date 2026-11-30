@@ -105,31 +105,69 @@ enum ServerImportExport {
         return try encoder.encode(file)
     }
 
-    /// 解析导入文件：返回待入库的条目（去重由 ServerStore.importDTOs 做）。
+    /// 解析导入文件：返回待入库的条目（去重由 ServerStore.importDTOs 做）与跳过的损坏条目数。
     /// host / port / username 非法（空 host、端口越界）的条目直接丢弃，不报错。
-    static func parseImport(data: Data) throws -> [ServerExportDTO] {
+    /// 逐条容错解码：一条坏数据只跳过该条并计数，不让它毁掉整个备份文件
+    ///（第 2 轮审计 #19）。逐条解用 JSONSerialization 取原始对象再单条解码，
+    /// 不依赖 JSONDecoder 的 unkeyed 容器在失败时是否前进下标（该行为未保证）。
+    static func parseImport(data: Data) throws -> (servers: [ServerExportDTO], skippedMalformed: Int) {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let file: ServerExportFile
-        do {
-            file = try decoder.decode(ServerExportFile.self, from: data)
-        } catch {
-            throw ServerImportError.invalidJSON(error.localizedDescription)
+        guard let top = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let formatVersion = top["formatVersion"] as? Int else {
+            throw ServerImportError.invalidJSON("备份文件不是合法的 JSON。")
         }
-        guard file.formatVersion <= ServerExportFile.currentVersion else {
-            throw ServerImportError.unsupportedVersion(file.formatVersion)
+        guard formatVersion <= ServerExportFile.currentVersion else {
+            throw ServerImportError.unsupportedVersion(formatVersion)
         }
-        return file.servers.filter { dto in
-            !dto.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !dto.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && (1...65535).contains(dto.port)
+        guard let rawServers = top["servers"] as? [Any] else {
+            throw ServerImportError.invalidJSON("备份文件里没有服务器列表。")
         }
+        var servers: [ServerExportDTO] = []
+        var skipped = 0
+        for raw in rawServers {
+            guard JSONSerialization.isValidJSONObject(raw),
+                  let elementData = try? JSONSerialization.data(withJSONObject: raw),
+                  let dto = try? decoder.decode(ServerExportDTO.self, from: elementData) else {
+                skipped += 1
+                continue
+            }
+            servers.append(dto)
+        }
+        // (第 8 轮 L-15) filterValid 滤掉的非法条目也要计入 skipped，
+        // 别让“损坏条目数”与实际入库数对不上。
+        let (valid, filterSkipped) = filterValid(servers)
+        return (valid, skipped + filterSkipped)
+    }
+
+    /// host / port / username 非法（空 host、端口越界）的条目直接丢弃，不报错。
+    /// (第 8 轮 L-15) authMethod 非法（如 "banana"）的条目也丢弃：以前
+    /// importDTOs 里 `AuthMethod(rawValue:) ?? .password` 会把它静默降级
+    /// 成密码登录——原来用私钥的服务器导入后变成密码登录，用户要到连接
+    /// 失败时才发现，且私钥需要重新导入。返回（合法条目，滤掉条数）。
+    private static func filterValid(_ dtos: [ServerExportDTO]) -> (valid: [ServerExportDTO], skipped: Int) {
+        var valid: [ServerExportDTO] = []
+        var skipped = 0
+        for dto in dtos {
+            guard !dto.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !dto.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  (1...65535).contains(dto.port),
+                  AuthMethod(rawValue: dto.authMethod) != nil else {
+                skipped += 1
+                continue
+            }
+            valid.append(dto)
+        }
+        return (valid, skipped)
     }
 
     /// 默认导出文件名：zzuu-ssh-备份-20261130-001122.json 这类。
     static func defaultExportFileName(date: Date = Date()) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
+        // (第 12 轮 R12-N05) 固定格式加 en_US_POSIX（与 R11-N08 同款）：
+        // 文件名带非 ASCII 数字时，部分接收方/脚本按 ASCII 时间解析会失败。
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         return "zzuu-ssh-备份-\(formatter.string(from: date)).json"
     }
 
@@ -137,6 +175,7 @@ enum ServerImportExport {
     static func defaultEncryptedFileName(date: Date = Date()) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         return "zzuu-ssh-加密备份-\(formatter.string(from: date)).zzuussh"
     }
 }

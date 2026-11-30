@@ -228,7 +228,10 @@ struct ProcessListView: View {
         do {
             let (_, exitCode) = try await SSHConnectionManager.shared.exec(
                 server: server,
-                command: "\(verb) \(container.id)"
+                // (第 10 轮 N-02) 容器 ID 来自服务端 docker ps 输出，未转义拼进
+                // shell；docker ID 本身是 hex、现实中不可注入，但与 TmuxService
+                // “会话名一律 shellEscape”的口径不一致，补齐（单引号包裹）。
+                command: "\(verb) \(TmuxService.shellEscape(container.id))"
             )
             if exitCode == 0 {
                 containerResult = start ? "容器“\(container.name)”已启动。" : "容器“\(container.name)”已停止。"

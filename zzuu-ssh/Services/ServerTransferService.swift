@@ -28,7 +28,8 @@ final class ServerTransferService {
     static let largeFileThreshold: Int64 = 10 * 1024 * 1024
 
     /// 复用 v2 传输队列：下载段与上传段各是一条队列任务，进度在队列页看。
-    let queue = TransferQueue()
+    /// (第 13 轮 M01) 直传队列不允许重试：见 TransferQueue.allowsRetry。
+    let queue = TransferQueue(allowsRetry: false)
 
     /// 最近一次失败的原因（成功时为 nil）；调用方用 .onChange 监听后弹提示。
     var lastError: String?
@@ -37,8 +38,16 @@ final class ServerTransferService {
     var currentFileName: String?
 
     /// 是否有进行中的直传（含排队中）。
+    /// (第 12 轮 R12-N01) 只读 queue.activeCount 是不够的：startTransfer
+    /// 起 Task 后、任务尚未 enqueue 之前，以及两段之间（下载已 done、
+    /// 上传未入队，正在 openSFTP 目标服务器）activeCount 都是 0，
+    /// 第二笔直传能挤进来，两笔共用一个 queue.sftpClient，上传段可能
+    /// 发往错误的目标服务器。所以再加一个同步置位的在途标记：
+    /// startTransfer 里同步置 true，runTransfer 的 defer 里清 false。
+    private var transferInFlight = false
+
     var hasActiveTransfer: Bool {
-        queue.activeCount > 0
+        transferInFlight || queue.activeCount > 0
     }
 
     /// 开始一笔直传（异步跑，立即返回；进度看 queue，失败看 lastError）。
@@ -60,6 +69,9 @@ final class ServerTransferService {
         }
         lastError = nil
         currentFileName = entry.name
+        // (第 12 轮 R12-N01) 同步置位再起 Task：Task 是异步跑的，置位晚了
+        // 就盖不住“起 Task 后、enqueue 之前”的空窗。
+        transferInFlight = true
         Task {
             await runTransfer(
                 entry: entry,
@@ -78,19 +90,33 @@ final class ServerTransferService {
         targetServer: Server,
         targetPath: String
     ) async {
-        // 中转临时文件：与 TransferQueue.enqueueDownload 用的路径一致
-        //（临时目录 + 文件名），下载段写它，上传段读它。
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent(entry.name)
+        // (第 12 轮 R12-N01) 函数入口就登记清标记：任何 return 路径
+        //（含下面取 tempURL 失败的那条，它在旧 defer 登记之前）都清掉，
+        // 否则一次失败会把直传永久锁死。
+        // (第 13 轮 N03) currentFileName 也并进来：以前它只在下面的临时文件
+        // defer 里清，取 tempURL 失败的那条早退够不到，此后一直是上一笔
+        // 直传的文件名，直到下一笔覆盖。两个 defer 的登记顺序不动（后进先出，
+        // 入口 defer 最后跑，无依赖关系）。
+        defer {
+            transferInFlight = false
+            currentFileName = nil
+        }
+        // 中转临时文件：取 enqueueDownload 生成的唯一路径（每个任务单独子目录），
+        // 不要自己再拼“临时目录 + 文件名”（同名会撞，第 2 轮审计 #7）。
+        let downloadID = queue.enqueueDownload(entry: entry)
+        guard let tempURL = queue.tasks.first(where: { $0.id == downloadID })?.localURL else {
+            lastError = "无法获取下载临时路径"
+            return
+        }
         // 传完（成功/失败/取消）都清理临时文件，不留垃圾。
+        // 子目录是本任务独占的（UUID），文件删完后目录是空的，一并清掉。
         defer {
             try? FileManager.default.removeItem(at: tempURL)
-            currentFileName = nil
+            try? FileManager.default.removeItem(at: tempURL.deletingLastPathComponent())
         }
 
         // 第一段：源服务器 → 手机临时文件。
         queue.sftpClient = sourceClient
-        let downloadID = queue.enqueueDownload(entry: entry)
         guard await waitForTask(id: downloadID) == .done else {
             // 失败/取消的原因已由 waitForTask 写进 lastError。
             return
@@ -116,9 +142,25 @@ final class ServerTransferService {
 
     /// 轮询等一条队列任务结束（每 0.5 秒看一次状态；取消/失败也返回）。
     /// 返回 .done 表示该段成功；其余情况 lastError 已写好失败原因。
+    /// 第 4 轮审计 C-12：加总超时与取消检查。以前 while true 无上限，
+    /// 传输卡住（服务器不回包、不断流）就永远等下去，defer 清临时文件
+    /// 与 hasActiveTransfer 守卫也永远不恢复。
+    /// 超时为兜底上限（1 小时），与文件大小无关；超时后取消队列任务。
+    private static let waitTimeoutSeconds: TimeInterval = 3600
+
     private func waitForTask(id: UUID) async -> TransferStatus? {
+        let deadline = Date(timeIntervalSinceNow: Self.waitTimeoutSeconds)
         while true {
             try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled {
+                lastError = "传输已取消"
+                return .cancelled
+            }
+            if Date() > deadline {
+                queue.cancel(id: id)
+                lastError = "传输超时"
+                return nil
+            }
             guard let task = queue.tasks.first(where: { $0.id == id }) else {
                 lastError = "传输任务丢失"
                 return nil

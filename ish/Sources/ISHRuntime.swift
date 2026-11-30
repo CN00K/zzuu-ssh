@@ -139,34 +139,40 @@ public final class ISHRuntime: NSObject {
   /// `dsh/ish` channel's `status` (minus the loopback diagnostics —
   /// the loopback service is not part of this module).
   public var status: [String: Any] {
-    var count: Int32 = 0
-    var anon: UInt64 = 0
-    let n = kernel.getGuestProcessCount(&count, anonBytes: &anon)
-    var value: [String: Any] = [
-      "phase": phase,
-      "booted": kernel.isBooted,
-      "rootfsReady": RootfsManager.isInstalled,
-      "kernelVersion": Self.kernelVersion,
-      "guestMemoryBytes": n >= 0 ? Int(anon) : 0,
-      "guestProcessCount": Int(n),
-      "governors": kernel.resourceGovernorStatus(),
-    ]
-    if let hash = RootfsManager.installedHash() { value["rootfsVersion"] = hash }
-    if let error = lastError { value["error"] = error }
-    return value
+    readOnMain {
+      var count: Int32 = 0
+      var anon: UInt64 = 0
+      let n = kernel.getGuestProcessCount(&count, anonBytes: &anon)
+      var value: [String: Any] = [
+        "phase": phase,
+        "booted": kernel.isBooted,
+        "rootfsReady": RootfsManager.isInstalled,
+        "kernelVersion": Self.kernelVersion,
+        "guestMemoryBytes": n >= 0 ? Int(anon) : 0,
+        "guestProcessCount": Int(n),
+        "governors": kernel.resourceGovernorStatus(),
+      ]
+      if let hash = RootfsManager.installedHash() { value["rootfsVersion"] = hash }
+      if let error = lastError { value["error"] = error }
+      return value
+    }
   }
 
   /// Last `lines` log lines (newest last). Default 100 (the whole ring).
   public func getLogs(lines: Int = 100) -> [String] {
-    let count = max(0, lines)
-    return Array(logs.suffix(count)).compactMap { $0["line"] as? String }
+    readOnMain {
+      let count = max(0, lines)
+      return Array(logs.suffix(count)).compactMap { $0["line"] as? String }
+    }
   }
 
   /// Last `lines` log entries ({seq, line, stream}) plus the sequence
   /// number they run through.
   public func getLogSnapshot(lines: Int = 100) -> (entries: [[String: Any]], throughSeq: Int) {
-    let count = max(0, lines)
-    return (Array(logs.suffix(count)), logSequence)
+    readOnMain {
+      let count = max(0, lines)
+      return (Array(logs.suffix(count)), logSequence)
+    }
   }
 
   /// Ensure the host workspace directory exists and is bind-mounted
@@ -174,8 +180,25 @@ public final class ISHRuntime: NSObject {
   /// `ish_workspace_missing` when the directory cannot be created.
   /// NOT a lifecycle operation: no `ish_busy` guard, safe to call on
   /// demand right before opening a terminal.
+  /// (第 6 轮审计 I-16) 以前成功不保证挂载：bindMountPath 返回非 0 时
+  /// ensureHostWorkspace() 只记一条日志，仍返回 true。现在已 boot 时
+  /// 复调一次 bindMountPath（幂等：先清旧链接再建），失败就抛
+  /// ish_workspace_missing；未 boot 时 bindMountPath 本来就返回 -1
+  /// （没有 rootfs 可挂），所以 boot 前调只保证目录，不保证挂载。
+  /// boot 路径本身用的 ensureHostWorkspace() 不动，挂载失败在 boot 里
+  /// 保持非致命降级。当前零调用方，需 CI 编译验证。
   public func ensureWorkspace() throws {
     guard ensureHostWorkspace() else { throw reportWorkspaceMissing() }
+    guard kernel.isBooted else { return }
+    let mountRc = kernel.bindMountPath("/home/workspace", toHostPath: Self.hostWorkspaceURL.path, readOnly: false)
+    guard mountRc == 0 else {
+      let message = "工作目录挂载失败（rc=\(mountRc)）：/home/workspace 不共享"
+      DispatchQueue.main.async { [weak self] in
+        self?.setPhase("error", error: ["code": "ish_workspace_missing", "message": message])
+        self?.log("workspace 挂载失败：\(message)")
+      }
+      throw ISHError(code: "ish_workspace_missing", message: message)
+    }
   }
 
   /// Boot the guest (installs the rootfs on first run, installs the
@@ -259,10 +282,30 @@ public final class ISHRuntime: NSObject {
   /// Clear the busy flag on the main queue, then call the completion
   /// exactly once with `error` (nil = success).
   private func finish(_ completion: @escaping (Result<Void, Error>) -> Void, _ error: ISHError?) {
-    DispatchQueue.main.async { [weak self] in
-      self?.lifecycleBusy = false
+    // 第 4 轮审计 C-19：先同步清 busy 标志，再 async 调 completion。
+    // 以前清标志包在 main.async 里，操作已完成、清标志的块还没跑的
+    // 那个 runloop 空档里，第二次 boot()/stop() 会误报 ish_busy。
+    // finish 只在 perform*（后台队列）里调，main.sync 安全；
+    // 万一以后在主队列调，先判 Thread.isMainThread 防死锁。
+    if Thread.isMainThread {
+      lifecycleBusy = false
+    } else {
+      DispatchQueue.main.sync { [weak self] in self?.lifecycleBusy = false }
+    }
+    DispatchQueue.main.async {
       if let error { completion(.failure(error)) } else { completion(.success(())) }
     }
+  }
+
+  /// 在主队列上读一段状态（phase/lastError/logs 是主队列拥有的）。
+  /// 已在主队列就直接跑，不在就同步切过去（第 4 轮审计 C-19：
+  /// status/getLogs/getLogSnapshot 直接读会与主队列的 setPhase
+  /// 形成数据竞争）。需 CI 编译验证（闭包的 Sendable 标注）。
+  private func readOnMain<T>(_ body: () -> T) -> T {
+    if Thread.isMainThread {
+      return body()
+    }
+    return DispatchQueue.main.sync { body() }
   }
 
   // MARK: - Status
@@ -299,7 +342,13 @@ public final class ISHRuntime: NSObject {
     logs.append(entry)
     onLogEntry?(entry)
     if logs.count > 100 { logs.removeFirst() }
-    NSLog("ish: %@", line)
+    // (第 6 轮审计 I-09) 终端输出（stream == "stdout"）不再逐行 NSLog：
+    // 全部终端输出都经日志环 + 逐行 NSLog，cat 大文件时主线程被上万次
+    // NSLog 拖慢，且无人读这个环。日志环本身不动（100 条封顶，append
+    // 成本远低于 NSLog）；系统级事件（stream == "system"）照常 NSLog。
+    if stream != "stdout" {
+        NSLog("ish: %@", line)
+    }
   }
 
   // MARK: - Boot
@@ -430,7 +479,12 @@ public final class ISHRuntime: NSObject {
           failWorkspaceMissing(completion: completion)
           return
         }
-        DispatchQueue.main.async { [weak self] in self?.setPhase("running") }
+        DispatchQueue.main.async { [weak self] in
+          // 上次 stop 超时（stopBlocked）时不要把 running 盖上去：停止失败还没
+          // 解决，盖掉就等于悄悄忘掉它；保持 stopBlocked，等一次成功的 stop /
+          // restart 再清（第 2 轮审计 #9b）。boot 本身仍成功（内核已在跑）。
+          if self?.phase != "stopBlocked" { self?.setPhase("running") }
+        }
         finish(completion, nil)
         return
       }
@@ -593,6 +647,12 @@ public final class ISHRuntime: NSObject {
 
   private func performStop(completion: @escaping (Result<Void, Error>) -> Void) {
     guard kernel.isBooted else {
+      // 已停（或从未启动）：成功返回，但把 phase 里残留的旧 error 归一掉——
+      // 上次 boot 失败留下的 "error" 不应一直挂在 UI 上（第 2 轮审计 #9a）。
+      // 只动 "error"，未装/已装等状态不动；读 phase 在主队列做（phase 归主队列所有）。
+      DispatchQueue.main.async { [weak self] in
+        if self?.phase == "error" { self?.setPhase("stopped") }
+      }
       finish(completion, nil) // Already stopped (or never booted).
       return
     }
@@ -649,8 +709,36 @@ public final class ISHRuntime: NSObject {
       // (retired the didResetWhileBooted flag, 2026-11-15).
       // (M-7) The backup is restored by the next boot (see
       // RootfsManager.restoreLatestUserRootBackup).
-      if keepUserData { backupUserRootIfNeeded() }
+      // (第 6 轮审计 I-06) keepUserData 时备份失败必须拒绝重置，不能只记
+      // 日志就继续删——备份失败最常见的原因就是磁盘满，而用户想重置腾
+      // 空间时恰恰最可能磁盘满；继续删等于静默丢 /root。
+      if keepUserData {
+        do {
+          try backupUserRootIfNeeded()
+        } catch {
+          let message = "备份 Guest /root 失败，未重置：\(error.localizedDescription)"
+          DispatchQueue.main.async { [weak self] in
+            self?.setPhase("error", error: ["code": "ish_reset_failed", "message": message])
+            self?.log("reset：\(message)")
+          }
+          finish(completion, error("ish_reset_failed", message))
+          return
+        }
+      }
       kernel.resetRootfsWhileBooted()
+      // (第 2 轮审计 #9c) resetRootfsWhileBooted 是 void、无返回值：内核仍挂着
+      // rootfs 时删除可能失败（ObjC 侧会尽力改名兜底），这里用 isInstalled 再验
+      // 一次——还装着就说明重置没生效，报 error 而不是无条件报 notInstalled
+      //（否则下次 boot 会误以为已重装，看到残破树）。
+      if RootfsManager.isInstalled {
+        let message = "rootfs 重置未生效：旧文件仍在，请重试或重启 App。"
+        DispatchQueue.main.async { [weak self] in
+          self?.setPhase("error", error: ["code": "ish_reset_failed", "message": message])
+          self?.log("reset：\(message)")
+        }
+        finish(completion, error("ish_reset_failed", message))
+        return
+      }
       let message = "rootfs 已重置，下次启动时将从内置包重装。"
       DispatchQueue.main.async { [weak self] in
         self?.setPhase("notInstalled")
@@ -663,7 +751,9 @@ public final class ISHRuntime: NSObject {
       // (M-7) The unbooted branch used to delete /root without any
       // backup — keepUserData never reached RootfsManager.reset().
       // Back up first; the next boot restores it.
-      if keepUserData { backupUserRootIfNeeded() }
+      // (第 6 轮 I-06) 备份失败直接抛，本分支的 catch 报 ish_reset_failed，
+      // 不继续删。
+      if keepUserData { try backupUserRootIfNeeded() }
       try RootfsManager.reset()
       DispatchQueue.main.async { [weak self] in
         self?.setPhase("notInstalled")
@@ -679,19 +769,15 @@ public final class ISHRuntime: NSObject {
     }
   }
 
-  /// Back up Guest /root when asked (M-7); a backup failure only logs —
-  /// the reset still proceeds. The backup is restored by the next boot
+  /// Back up Guest /root when asked (M-7); throws on failure — the
+  /// caller must refuse the reset instead of deleting /root without
+  /// a backup (第 6 轮审计 I-06：以前失败只记日志、重置照常删，静默丢数据）。
+  /// The backup is restored by the next boot
   /// (see RootfsManager.restoreLatestUserRootBackup).
-  private func backupUserRootIfNeeded() {
-    do {
-      if let backup = try RootfsManager.backupUserRoot() {
-        DispatchQueue.main.async { [weak self] in
-          self?.log("Guest /root 已备份到 \(backup.lastPathComponent)")
-        }
-      }
-    } catch {
+  private func backupUserRootIfNeeded() throws {
+    if let backup = try RootfsManager.backupUserRoot() {
       DispatchQueue.main.async { [weak self] in
-        self?.log("Guest /root 备份失败（继续重置）：\(error.localizedDescription)")
+        self?.log("Guest /root 已备份到 \(backup.lastPathComponent)")
       }
     }
   }

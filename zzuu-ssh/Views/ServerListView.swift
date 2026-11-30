@@ -12,6 +12,8 @@ import UniformTypeIdentifiers
 struct ServerListView: View {
     @Environment(ServerStore.self) private var store
     @Environment(TerminalSessionStore.self) private var sessionStore
+    /// 第 3 轮审计 S-03：锁着时不消费深链（不打开详情页），解锁后再消费。
+    @Environment(BiometricLock.self) private var lock
 
     @State private var showAdd = false
     @State private var editingServer: Server?
@@ -21,6 +23,8 @@ struct ServerListView: View {
 
     // v4 F13：小组件深链（zzuu-ssh://server/<id>）的中转状态。
     @State private var deepLink = DeepLinkStore.shared
+    /// (第 7 轮 L-02) 列表页顶部展示 App 内告警横条（通知未授权时）。
+    @Bindable private var alerts = StatusAlertService.shared
 
     // v2：搜索 + 排序 + 分组折叠
     @State private var searchText = ""
@@ -44,15 +48,15 @@ struct ServerListView: View {
     @State private var backupMessage: String?
     @State private var duplicatedServerName: String?
 
-    @State private var connectingServerID: UUID?
+    @State private var connectingServerIDs: Set<UUID> = []
 
     // v3：详情页入口 + U8 卡片墙切换（默认列表视图，选择会记住）。
     @State private var detailServer: Server?
     @AppStorage("zzuu-ssh.serverList.isCardView") private var isCardView = false
 
     // 主机指纹 / 错误
-    @State private var pendingHostKey: (server: Server, fingerprint: String, keyString: String)?
-    @State private var pendingMismatch: (server: Server, oldFingerprint: String, newFingerprint: String, newKeyString: String)?
+    @State private var pendingHostKey: (server: Server, host: String, port: Int, fingerprint: String, keyString: String)?
+    @State private var pendingMismatch: (server: Server, host: String, port: Int, oldFingerprint: String, newFingerprint: String, newKeyString: String)?
     @State private var errorMessage: String?
 
     // 分组管理
@@ -75,6 +79,29 @@ struct ServerListView: View {
                 // 列表顶部，用户回到列表就看到，点了保存 / 忽略才消失。
                 if let pending = store.pendingQuickConnectSave {
                     quickConnectSaveCard(server: pending)
+                }
+                // (第 7 轮 L-02) 通知未授权时的告警以前只有设置页能看到；
+                // 列表页顶部也展示一次（同款横条，点了“我知道了”清掉）。
+                if let inAppAlert = alerts.latestInAppAlert {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Color.mistWarning)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(inAppAlert.summary)
+                                .font(.subheadline)
+                            Text("通知未授权，这条只在 App 内提示，未推送到系统通知。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("知道了") {
+                            alerts.dismissInAppAlert()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
                 }
                 searchSortBar
                 Group {
@@ -99,7 +126,7 @@ struct ServerListView: View {
                                         ForEach(group.servers) { server in
                                             ServerRowView(
                                                 server: server,
-                                                isConnecting: connectingServerID == server.id,
+                                                isConnecting: connectingServerIDs.contains(server.id),
                                                 onConnect: { connect(to: server) },
                                                 onOpenSFTP: {
                                                     sftpServer = server
@@ -162,6 +189,10 @@ struct ServerListView: View {
                     Button { showAdd = true } label: {
                         Image(systemName: "plus")
                     }
+                    // (第 16 轮 N01) 纯图标按钮补 label，否则 VoiceOver 只能读出
+                    // SF Symbol 的系统名（“plus / ellipsis circle”），中文用户
+                    // 猜不出动作；以下同款三处与分组行一并补。
+                    .accessibilityLabel("添加服务器")
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
@@ -172,11 +203,13 @@ struct ServerListView: View {
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
+                    .accessibilityLabel("导入与导出")
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     NavigationLink(destination: SettingsView()) {
                         Image(systemName: "gearshape")
                     }
+                    .accessibilityLabel("设置")
                 }
             }
             // 终端容器不在导航里推：它在 ContentView 里常驻挂载、滑出来显示。
@@ -195,11 +228,40 @@ struct ServerListView: View {
             }
             // v4 F13：小组件深链——点进来打开对应服务器的详情页；
             // App 冷启动时深链可能比视图先到，onAppear 再消费一次。
+            // 第 3 轮审计 S-03：锁着时不消费（consumeDeepLink 里守着，
+            // 不清 pendingServerID），解锁后这里再消费一次。
             .onChange(of: deepLink.pendingServerID) { _, id in
                 consumeDeepLink(id)
             }
+            // (第 7 轮 M-03) 消费小组件“连接”的失败/指纹中转位：失败弹
+            // errorMessage，未知主机/指纹变化进现有的 F18 确认框。
+            // onAppear 里也各调一次，防冷启动时中转比视图先到。
+            .onChange(of: deepLink.pendingConnectError) { _, message in
+                consumeConnectError(message)
+            }
+            .onChange(of: deepLink.pendingHostKeyRequest) { _, request in
+                consumeHostKeyRequest(request)
+            }
+            .onChange(of: deepLink.pendingMismatchRequest) { _, request in
+                consumeMismatchRequest(request)
+            }
+            .onChange(of: lock.isUnlocked) { _, unlocked in
+                if unlocked {
+                    consumeDeepLink(deepLink.pendingServerID)
+                    // (第 8 轮 M-03) 锁着时暂存的连接失败/指纹请求，解锁后
+                    // 在这里补消费——以前只补消费了 pendingServerID，
+                    // 三个中转位锁着时被消费函数直接吃掉，确认框会 armed 在
+                    // LockView 下面。
+                    consumeConnectError(deepLink.pendingConnectError)
+                    consumeHostKeyRequest(deepLink.pendingHostKeyRequest)
+                    consumeMismatchRequest(deepLink.pendingMismatchRequest)
+                }
+            }
             .onAppear {
                 consumeDeepLink(deepLink.pendingServerID)
+                consumeConnectError(deepLink.pendingConnectError)
+                consumeHostKeyRequest(deepLink.pendingHostKeyRequest)
+                consumeMismatchRequest(deepLink.pendingMismatchRequest)
             }
             .sheet(isPresented: $showAdd) {
                 AddServerView(server: nil)
@@ -244,10 +306,13 @@ struct ServerListView: View {
             )) {
                 Button("信任") {
                     if let pending = pendingHostKey {
+                        // (第 8 轮 M-04) 用失败时拍的 host/port 快照存 key，
+                        // 不用 pending.server 的当前值：确认框开着时服务器
+                        // 可能在另一入口被改了地址。
                         HostKeyStore.shared.save(
                             key: pending.keyString,
-                            forHost: pending.server.host,
-                            port: pending.server.port
+                            forHost: pending.host,
+                            port: pending.port
                         )
                         pendingHostKey = nil
                         connect(to: pending.server)
@@ -267,10 +332,11 @@ struct ServerListView: View {
                     if let pending = pendingMismatch {
                         // 用户已在弹窗里对照过旧/新指纹：一步把新 key 存下再重连。
                         // 不再先删旧 key 再走 unknownHostKey 二次确认。
+                        // (第 8 轮 M-04) 用失败时拍的 host/port 快照（同上）。
                         HostKeyStore.shared.save(
                             key: pending.newKeyString,
-                            forHost: pending.server.host,
-                            port: pending.server.port
+                            forHost: pending.host,
+                            port: pending.port
                         )
                         pendingMismatch = nil
                         connect(to: pending.server)
@@ -299,15 +365,18 @@ struct ServerListView: View {
             }
             .alert("加密备份口令", isPresented: $showEncryptedPasswordPrompt) {
                 SecureField("口令", text: $backupPassword)
-                Button("导出") { startEncryptedExport() }
-                    .disabled(backupPassword.isEmpty)
+                Button("导出") { Task { await startEncryptedExport() } }
+                    // (第 14 轮 N01) 口令至少 4 位：以前只拒空口令，1 位口令也能导出，
+                    // 离线暴力破解是瞬时的（PBKDF2 只拖时间）。只拦导出侧：导入要兼容
+                    // 以前导出的短口令备份，encrypt 本体也不动。
+                    .disabled(backupPassword.count < 4)
                 Button("取消", role: .cancel) { backupPassword = "" }
             } message: {
-                Text("备份用这个口令加密，导入时要输同一个口令。口令丢了就打不开备份。")
+                Text("备份用这个口令加密，导入时要输同一个口令。口令丢了就打不开备份。口令至少 4 位。")
             }
             .alert("输入备份口令", isPresented: $showImportPasswordPrompt) {
                 SecureField("口令", text: $importPassword)
-                Button("导入") { applyEncryptedImport() }
+                Button("导入") { Task { await applyEncryptedImport() } }
                     .disabled(importPassword.isEmpty)
                 Button("取消", role: .cancel) {
                     importPassword = ""
@@ -465,7 +534,14 @@ struct ServerListView: View {
             authMethod: .password
         )
         if let password, !password.isEmpty {
-            try? KeychainStore.shared.savePassword(password, for: server.id)
+            // 第 3 轮审计 S-04：临时密码写 Keychain 失败就别连了——
+            // 连上去引擎也读不到密码，只会报 noCredentials。直接报错。
+            do {
+                try KeychainStore.shared.savePassword(password, for: server.id)
+            } catch {
+                errorMessage = "密码保存失败：\(error.localizedDescription)"
+                return
+            }
         }
         store.registerQuickConnect(server)
         connect(to: server)
@@ -488,10 +564,26 @@ struct ServerListView: View {
         }
     }
 
-    private func startEncryptedExport() {
+    private func startEncryptedExport() async {
+        // (第 16 轮 N04) PBKDF2 21 万轮在主线程跑约几百毫秒，点导出后 UI 会顿
+        // 一拍；只有加/解密放后台线程做（U-08 同款：await Task.detached 的
+        // .value，做完回主线程再写状态）。exportData 仍在主线程（它读 @Model
+        // 字段，跨线程读是 C-06 那类违规）。encrypt 本体一字不动（纯函数，
+        // R14-N01 的口令口径依赖它不动）。
+        let plain: Data
         do {
-            let plain = try ServerImportExport.exportData(servers: store.servers)
-            let encrypted = try EncryptedBackupService.encrypt(plaintext: plain, password: backupPassword)
+            plain = try ServerImportExport.exportData(servers: store.servers)
+        } catch {
+            backupPassword = ""
+            backupMessage = "加密导出失败：\(error.localizedDescription)"
+            return
+        }
+        let password = backupPassword
+        do {
+            let encrypted = try await Task.detached(priority: .userInitiated) {
+                try EncryptedBackupService.encrypt(plaintext: plain, password: password)
+            }.value
+            // 加密结果回来再置 document、弹 exporter——不要先弹空文件的 exporter 再补数据。
             encryptedDocument = EncryptedBackupDocument(data: encrypted)
             backupPassword = ""
             showEncryptedExporter = true
@@ -509,6 +601,14 @@ struct ServerListView: View {
             guard let url = urls.first else { return }
             let accessing = url.startAccessingSecurityScopedResource()
             defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            // (第 12 轮 R12-N09) 先查大小再读：正常备份只有几 KB 到几十 KB，
+            // 超过 10MB 的“备份”直接拒掉，不整份进内存、不跑 PBKDF2。
+            // 查不到大小时走下面的读文件路径（读不到再报原错误）。
+            if let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
+               size > 10 * 1024 * 1024 {
+                backupMessage = "导入失败：备份文件过大（超过 10MB），请确认选的是 zzuu-ssh 导出的备份文件。"
+                return
+            }
             guard let data = try? Data(contentsOf: url) else {
                 backupMessage = "导入失败：读不到这个文件。"
                 return
@@ -525,19 +625,31 @@ struct ServerListView: View {
 
     private func applyImportData(_ data: Data) {
         do {
-            let dtos = try ServerImportExport.parseImport(data: data)
-            let result = store.importDTOs(dtos)
-            backupMessage = "导入完成：新增 \(result.imported) 条，跳过 \(result.skipped) 条重复。"
+            let parsed = try ServerImportExport.parseImport(data: data)
+            let result = store.importDTOs(parsed.servers)
+            var message = "导入完成：新增 \(result.imported) 条，跳过 \(result.skipped) 条重复。"
+            if parsed.skippedMalformed > 0 {
+                message += "另有 \(parsed.skippedMalformed) 条损坏，已跳过。"
+            }
+            backupMessage = message
         } catch {
             backupMessage = "导入失败：\(error.localizedDescription)"
         }
     }
 
-    private func applyEncryptedImport() {
+    private func applyEncryptedImport() async {
         guard let data = pendingImportData else { return }
         pendingImportData = nil
+        // (第 16 轮 N04) 解密放后台线程做（同 startEncryptedExport 的道理）；
+        // 口令清零与失败提示仍在主线程。data 是 Data（值类型），进 detached
+        // 安全；decrypt 本体一字不动。导入侧 Data(contentsOf:) 的读盘仍留在
+        // handleImportURLs 里同步跑：读盘在 security-scoped 的 defer 作用域
+        // 内、且 ≤10MB 只有几毫秒，挪走要动 scoped 访问的生命周期，不值得。
+        let password = importPassword
         do {
-            let plain = try EncryptedBackupService.decrypt(data: data, password: importPassword)
+            let plain = try await Task.detached(priority: .userInitiated) {
+                try EncryptedBackupService.decrypt(data: data, password: password)
+            }.value
             importPassword = ""
             applyImportData(plain)
         } catch {
@@ -576,6 +688,7 @@ struct ServerListView: View {
                 Image(systemName: "ellipsis.circle")
                     .foregroundStyle(.secondary)
             }
+            .accessibilityLabel("管理分组")
             .buttonStyle(.plain)
         }
     }
@@ -617,19 +730,79 @@ struct ServerListView: View {
     // MARK: - 连接
 
     // v4 F13：消费小组件深链（找不到服务器时静默丢弃，不弹错）。
+    // 第 3 轮审计 S-03：锁着时不消费、不清 pendingServerID，等解锁后
+    // onChange(of: lock.isUnlocked) 再消费，避免深链绕过生物锁。
     private func consumeDeepLink(_ id: UUID?) {
-        guard let id,
-              let server = store.servers.first(where: { $0.id == id })
-        else { return }
+        guard let id else { return }
+        // 锁着时保留，等解锁后再消费。
+        guard lock.isUnlocked || !lock.isEnabled else { return }
+        // (第 7 轮 L-01) 已解锁但服务器不存在：清掉脏值，否则每次
+        // onAppear / 解锁都会再试一次（无害但无意义）。
+        guard let server = store.servers.first(where: { $0.id == id }) else {
+            deepLink.pendingServerID = nil
+            return
+        }
         deepLink.pendingServerID = nil
+        // (第 18 轮 N01) 终端容器开着时先收起来再推详情页，否则详情页
+        // 推在全屏不透明的容器下面，用户看不到（容器是常驻挂载、只改
+        // offset/opacity，收起来不触发任何一页的 onDisappear，会话不受影响）。
+        // pendingConnectServerID 那条路本来就是要弹容器，不要收。
+        sessionStore.isContainerPresented = false
         detailServer = server
     }
 
+    /// (第 7 轮 M-03) 消费小组件“连接”的失败文案：进列表已有的 errorMessage 弹框。
+    /// (第 8 轮 M-03) 锁着时不消费、不清中转位，等解锁后 onChange(of: lock.isUnlocked)
+    /// 再消费（同 consumeDeepLink 的守卫）；以前三个消费函数都没有锁分支，
+    /// 确认框状态会直接 armed 在 LockView 下面。
+    /// 已有提示在显示时不覆盖：两条拼成一条，别让后到的深链文案顶掉列表页
+    /// 正在显示的连接失败提示（多弹框同时只能显示一个的收敛是 U-11 的重构范围，
+    /// 这里只保证文案不丢）。
+    private func consumeConnectError(_ message: String?) {
+        guard let message else { return }
+        guard lock.isUnlocked || !lock.isEnabled else { return }
+        deepLink.pendingConnectError = nil
+        if let existing = errorMessage {
+            errorMessage = existing + "\n" + message
+        } else {
+            errorMessage = message
+        }
+    }
+
+    /// (第 7 轮 M-03) 消费小组件“连接”的未知主机请求：进现有的 F18 确认框。
+    /// 服务器已被删时只清中转位，不弹框。
+    /// (第 8 轮 M-03) 补锁分支（同上）；(第 8 轮 M-04) host/port 用中转里
+    /// 失败时拍的快照，不用消费时重查的当前值。
+    private func consumeHostKeyRequest(_ request: (serverID: UUID, host: String, port: Int, fingerprint: String, keyString: String)?) {
+        guard let request else { return }
+        guard lock.isUnlocked || !lock.isEnabled else { return }
+        deepLink.pendingHostKeyRequest = nil
+        guard let server = store.servers.first(where: { $0.id == request.serverID }) else { return }
+        pendingHostKey = (server, request.host, request.port, request.fingerprint, request.keyString)
+    }
+
+    /// (第 7 轮 M-03) 消费小组件“连接”的指纹变化请求：进现有的 F18 警告框。
+    /// 旧指纹从 Keychain 里读出来给用户对照（同 connect(to:) 的做法）。
+    /// (第 8 轮 M-03) 补锁分支；(第 8 轮 M-04) host/port 用快照，旧指纹的
+    /// 查找也用快照地址——指纹变了的那台主机就是快照地址上的那台。
+    private func consumeMismatchRequest(_ request: (serverID: UUID, host: String, port: Int, fingerprint: String, keyString: String)?) {
+        guard let request else { return }
+        guard lock.isUnlocked || !lock.isEnabled else { return }
+        deepLink.pendingMismatchRequest = nil
+        guard let server = store.servers.first(where: { $0.id == request.serverID }) else { return }
+        let oldFingerprint = HostKeyStore.shared.knownFingerprint(
+            forHost: request.host, port: request.port) ?? "未知"
+        pendingMismatch = (server, request.host, request.port, oldFingerprint, request.fingerprint, request.keyString)
+    }
+
     private func connect(to server: Server) {
-        guard connectingServerID == nil else { return }
-        connectingServerID = server.id
+        // 第 4 轮审计 C-17：守卫按服务器 id（集合），不是全局单值。
+        // 以前连 A 时点 B 会被静默忽略；现在 A、B 各连各的互不拦，
+        // 同一台重复点才拦（store 内还有一层按 id 的去重）。
+        guard !connectingServerIDs.contains(server.id) else { return }
+        connectingServerIDs.insert(server.id)
         Task {
-            defer { connectingServerID = nil }
+            defer { connectingServerIDs.remove(server.id) }
             do {
                 // 多会话：store 内去重（同一台已有 tab 就切过去，不重复建连），
                 // 失败时把错抛回这里，照原来的中文提示 / host key 流程处理。
@@ -641,13 +814,24 @@ struct ServerListView: View {
                 switch error {
                 case .unknownHostKey(let fingerprint, let keyString):
                     // 首次见主机：不是连通失败，不标 unreachable，等用户确认指纹。
-                    pendingHostKey = (server, fingerprint, keyString)
+                    // (第 8 轮 M-04) host/port 在这里就拍快照：pendingHostKey
+                    // 里存的是 @Model 引用，确认框开着时服务器被改了地址，
+                    // 事后读 pending.server.host 会读到新地址；保存时必须用
+                    // 失败当时的值。
+                    pendingHostKey = (server, server.host, server.port, fingerprint, keyString)
                 case .hostKeyMismatch(let fingerprint, let keyString):
                     // 变了就拒绝连接（引擎已拒），这里只弹警告；
                     // 旧指纹从 Keychain 里读出来给用户对照。
                     let oldFingerprint = HostKeyStore.shared.knownFingerprint(
                         forHost: server.host, port: server.port) ?? "未知"
-                    pendingMismatch = (server, oldFingerprint, fingerprint, keyString)
+                    pendingMismatch = (server, server.host, server.port, oldFingerprint, fingerprint, keyString)
+                default:
+                    // (第 7 轮 R7-X1) SSHConnectionError 有 9 个 case，
+                    // 只列 2 个、无 default 的 switch 编不过（App target
+                    // 从未被编过，第 10 步只 typecheck 三个 ish 文件）。
+                    // 其他 SSH 错误与通用 catch 同款处理：算本次连不通。
+                    store.markUnreachable(server: server)
+                    errorMessage = error.localizedDescription
                 }
             } catch {
                 // 其他失败都算本次连不通：状态点跟着变灰。
@@ -757,6 +941,8 @@ struct ServerRowView: View {
 
             if isConnecting {
                 ProgressView()
+                    // 第 5 轮 U-26：行内转圈补 label（旁边没有文字说明）。
+                    .accessibilityLabel("正在连接")
             }
 
             Button(action: onOpenSFTP) {
@@ -791,6 +977,11 @@ struct ServerRowView: View {
                 await MainActor.run {
                     store.markLocationAttempt(server)
                 }
+            case .transientFailure:
+                // (第 8 轮 L-09) 限流/断网是暂时的失败，不记尝试时间：
+                // 记了就 30 天不再试，一次 transient 限流封存一个月。
+                // 下次行出现时再试一次。
+                break
             }
         }
     }

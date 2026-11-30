@@ -58,12 +58,16 @@ final class TerminalBridge {
 
     /// pump 里每批输出都调：更新无障碍文本；VoiceOver 开着且有换行时
     /// 节流播报最后一行（2 秒最多一次，不刷屏）。
+    /// 第 5 轮审计 U-03：VoiceOver 没开时整条支路直接跳过——这份文本只在
+    /// 读屏时有人读，输出洪峰时别让每批解码 + 拼串都上主线程挤 120Hz。
     func noteOutputChunk(_ data: Data) {
+        guard UIAccessibility.isVoiceOverRunning else { return }
         guard !data.isEmpty else { return }
         let text = String(decoding: data, as: UTF8.self)
         guard !text.isEmpty else { return }
-        // 只留末尾约 2000 字：无障碍文本不无限长，内存也不涨。
-        accessibleTerminalText = String((accessibleTerminalText + text).suffix(2000))
+        // 只留末尾约 500 字：无障碍值太长读屏划起来很沉（第 5 轮 U-25，
+        // 原 2000 字），播报只用当前行的文本，不受这里影响。
+        accessibleTerminalText = String((accessibleTerminalText + text).suffix(500))
         guard UIAccessibility.isVoiceOverRunning,
               text.contains("\n"),
               Date().timeIntervalSince(lastAnnouncement) >= 2 else { return }
@@ -156,6 +160,13 @@ struct TerminalPageView: View {
     /// 不传，为 nil）。镜像转发用它排除自己，避免分屏时自己给自己再发一份。
     private let ownSessionID: UUID?
 
+    /// (第 17 轮 M01) 页面离开时是否关数据源：默认 true（页面离开 = 会话结束，
+    /// 容器里页重建时旧页 onDisappear 关旧数据源也靠它，R13-M02）。Tab 里的
+    /// 本地终端页传 false——Tab 切走时视图消失、onDisappear 会跑，但会话没
+    /// 结束（manager 由 LocalTerminalView 自己的生命周期管：停止走
+    /// doStopSession、重启走 restartSession），切走就杀 bash 是错的。
+    private let closeOnDisappear: Bool
+
     @Environment(AppSettings.self) private var settings
     @Environment(\.terminalSessionStore) private var sessionStore
 
@@ -167,6 +178,9 @@ struct TerminalPageView: View {
     @State private var pendingHostKey: (fingerprint: String, keyString: String)?
     @State private var pendingMismatch: (oldFingerprint: String, newFingerprint: String, newKeyString: String)?
     @State private var reconnectError: String?
+    /// 第 4 轮审计 C-17：旧入口重连的进行中标志。连点两次会建两条连接，
+    /// 后一条覆盖前一条（前一条靠 deinit 关）。
+    @State private var isReconnecting = false
 
     /// 与协调器共享的桥（选区、弹窗、搜索）
     @State private var bridge = TerminalBridge()
@@ -187,6 +201,9 @@ struct TerminalPageView: View {
     @State private var showRecordings = false
     /// O7 连接健康监测（远程会话用，本地不用）。
     @State private var healthMonitor = ConnectionHealthMonitor()
+    /// 前台/后台感知（第 9 轮 H-02）：切后台即停探测，回前台即启，
+    /// 与轮询共用同一个 scenePhase 信号。
+    @Environment(\.scenePhase) private var scenePhase
     /// U5 长按路径预览：选区里识别出的路径（sheet 用）。
     @State private var previewPath: String?
     @State private var previewURL: String?
@@ -198,6 +215,8 @@ struct TerminalPageView: View {
     @State private var searchIndex = 0
     @State private var searchTotal = 0
     @State private var searchCapped = false
+    /// 第 5 轮审计 U-09：搜索输入防抖任务（0.25 秒），每敲一字不同步搜。
+    @State private var searchDebounceTask: Task<Void, Never>?
 
     /// U3 选区小条的“已复制”反馈
     @State private var selectionCopied = false
@@ -209,13 +228,15 @@ struct TerminalPageView: View {
         server: Server?,
         onClose: @escaping () -> Void,
         onRestart: (() -> Void)? = nil,
-        ownSessionID: UUID? = nil
+        ownSessionID: UUID? = nil,
+        closeOnDisappear: Bool = true
     ) {
         self.isLocal = isLocal
         self.server = server
         self.onClose = onClose
         self.onRestart = onRestart
         self.ownSessionID = ownSessionID
+        self.closeOnDisappear = closeOnDisappear
         _currentDataSource = State(initialValue: dataSource)
         _liveTitle = State(initialValue: title)
     }
@@ -254,7 +275,7 @@ struct TerminalPageView: View {
                         totalCapped: searchCapped,
                         onNext: { runSearch(forward: true) },
                         onPrevious: { runSearch(forward: false) },
-                        onQueryChanged: { runSearch(forward: true) },
+                        onQueryChanged: { scheduleSearch() },
                         onClose: closeSearch
                     )
                 }
@@ -328,10 +349,14 @@ struct TerminalPageView: View {
                 Image(systemName: "plus")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(Color.white)
-                    .frame(width: 48, height: 48)
+                    // 第 5 轮 U-24：固定 48 圆在大字号下图标会溢出，改最小尺寸，
+                    // 圆跟着图标长大。
+                    .frame(minWidth: 48, minHeight: 48)
                     .background(Color.mistAccent, in: Circle())
                     .shadow(color: Color.black.opacity(0.3), radius: 6, x: 0, y: 3)
             }
+            // 第 5 轮 U-06：悬浮菜单补 label。
+            .accessibilityLabel("更多操作")
             .padding(.trailing, 16)
             .padding(.bottom, 16)
         }
@@ -350,7 +375,10 @@ struct TerminalPageView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.white)
-                .padding(.top, 10)
+                // 第 5 轮 U-20：填满模式下整页忽略安全区，胶囊离顶 10pt 会被
+                // 灵动岛盖住；填满时至少留 50pt（岛底边约 48pt），安全适配
+                // 模式下安全区本身已留空，保持 10pt。
+                .padding(.top, settings.safeAreaMode == .fill ? 50 : 10)
                 .padding(.trailing, 12)
             }
         }
@@ -358,7 +386,12 @@ struct TerminalPageView: View {
         .ignoresSafeArea(edges: settings.safeAreaMode == .fill ? .all : [])
         .navigationBarHidden(true)
         // 页面离开 = 会话结束，关掉当前数据源（断开按钮也会先关再调 onClose）。
+        // (第 17 轮 M01) closeOnDisappear == false 时三件事一起跳过，不要只跳过
+        // close() 一行：healthMonitor.stop() 对本地本来就是 no-op（本地不启动
+        // 探测），录制中 stopAndSave() 若留下、会在切走 tab 时把录制存盘——与
+        // “页面没真的走”的语义冲突；会话没结束，录制应继续。
         .onDisappear {
+            guard closeOnDisappear else { return }
             healthMonitor.stop()
             if isRecording {
                 // 页面走了录制不停：后台把已录的存下来，不丢。
@@ -370,7 +403,17 @@ struct TerminalPageView: View {
         }
         // O7：远程会话进页就开始健康探测；本地 iSH 不走 SSH，不启动。
         .task {
-            if !isLocal, let server {
+            // (第 9 轮 H-02) 只在前台启动探测：后台启动挂载终端页时不跑。
+            if scenePhase == .active, !isLocal, let server {
+                healthMonitor.start(server: server)
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // (第 9 轮 H-02) 切后台即停探测，回前台即启；本地 iSH 不启动。
+            // start() 内部先调 stop()，重复触发不重复起任务（C-18 代次守卫）。
+            if phase == .background {
+                healthMonitor.stop()
+            } else if phase == .active, !isLocal, let server {
                 healthMonitor.start(server: server)
             }
         }
@@ -518,10 +561,11 @@ struct TerminalPageView: View {
                         .font(.headline)
                         .foregroundColor(.white)
                         .lineLimit(1)
-                    // U10：测试环境顶栏用蓝色点标识。
+                    // U10：测试环境顶栏用蓝色点标识（第 5 轮 U-21：
+                    // 裸 Color.blue 改雾蓝 token，与主题统一）。
                     if server?.styleName == "testing" {
                         Circle()
-                            .fill(Color.blue)
+                            .fill(Color.mistAccent)
                             .frame(width: 8, height: 8)
                             .accessibilityLabel("测试环境")
                     }
@@ -538,7 +582,7 @@ struct TerminalPageView: View {
                 toggleRecording()
             } label: {
                 Image(systemName: isRecording ? "record.circle.fill" : "record.circle")
-                    .foregroundStyle(isRecording ? Color.red : Color.white.opacity(0.8))
+                    .foregroundStyle(isRecording ? Color.mistDanger : Color.white.opacity(0.8))
             }
             .accessibilityLabel(isRecording ? "停止录制" : "开始录制终端会话")
             // F8 录制列表。
@@ -567,7 +611,7 @@ struct TerminalPageView: View {
             }
             .foregroundStyle(Color.white.opacity(0.8))
             .accessibilityLabel("终端样式：主题、字体、粗体、内边距")
-            // F6 搜索
+            // F6 搜索（第 5 轮 U-06：补 label，之前漏了）。
             Button {
                 showSearchBar.toggle()
                 if !showSearchBar { closeSearch() }
@@ -575,6 +619,7 @@ struct TerminalPageView: View {
                 Image(systemName: "magnifyingglass")
             }
             .foregroundStyle(Color.white.opacity(0.8))
+            .accessibilityLabel("终端内搜索")
             // U20 会话切换器（会话仓库未注入时点开会提示未接入）
             Button {
                 bridge.showSessionSwitcher = true
@@ -582,6 +627,7 @@ struct TerminalPageView: View {
                 Image(systemName: "rectangle.stack")
             }
             .foregroundStyle(Color.white.opacity(0.8))
+            .accessibilityLabel("会话切换")
             // U1 全屏
             Button {
                 settings.isTerminalFullscreen.toggle()
@@ -589,6 +635,7 @@ struct TerminalPageView: View {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
             }
             .foregroundStyle(Color.white.opacity(0.8))
+            .accessibilityLabel(settings.isTerminalFullscreen ? "退出全屏" : "全屏")
             if isLocal {
                 Button("重启") {
                     disconnected = false
@@ -604,7 +651,9 @@ struct TerminalPageView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(TerminalThemeService.theme(id: settings.terminalThemeID).backgroundColor)
+        // 第 5 轮审计 U-01：铬固定深底（与 tab 条的 0x1C1F28 一致），不跟终端
+        // 主题走——浅色主题（mist-light 白底 / “演示”预设）下白字仍可读。
+        .background(Color.terminalBackground)
     }
 
     /// U10：生产环境红色警示条（写明“生产环境”）。
@@ -618,7 +667,8 @@ struct TerminalPageView: View {
         .foregroundStyle(Color.white)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(Color.red.opacity(0.85))
+        // 第 5 轮 U-21：裸 Color.red 改语义色 token。
+        .background(Color.mistDanger.opacity(0.85))
         .accessibilityLabel("生产环境")
     }
 
@@ -647,7 +697,10 @@ struct TerminalPageView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+        // 第 5 轮 U-01：白 6% 底色只在深底上看得见，浅色终端主题下横条
+        // 变成白字写白底；底下再垫一层固定深底，白字成立。
         .background(Color.white.opacity(0.06))
+        .background(Color.terminalBackground)
     }
 
     /// v4：镜像输入开着时的提示条（一直可见，打字前就能看到）。
@@ -663,7 +716,9 @@ struct TerminalPageView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+        // 第 5 轮 U-01：同健康横条，警告淡色底下垫固定深底。
         .background(Color.mistWarning.opacity(0.15))
+        .background(Color.terminalBackground)
         .accessibilityLabel("镜像输入已开启，输入会同时发到另外 \(targetCount) 个会话")
     }
 
@@ -730,7 +785,9 @@ struct TerminalPageView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
+        // 第 5 轮 U-01：同健康横条，白 8% 底色下垫固定深底。
         .background(Color.white.opacity(0.08))
+        .background(Color.terminalBackground)
     }
 
     /// U28：复制选区时若开着截图匿名化，主机名/用户名先替换成 ***。
@@ -791,10 +848,23 @@ struct TerminalPageView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        // 第 5 轮 U-01：同健康横条，白 6% 底色下垫固定深底。
         .background(Color.white.opacity(0.06))
+        .background(Color.terminalBackground)
     }
 
     // MARK: - F6 搜索
+
+    /// 第 5 轮审计 U-09：输入防抖 0.25 秒再搜（与编辑器高亮同款做法），
+    /// 连续敲字时不每字同步搜 + 滚动；Return / 上下条仍走 runSearch 立即搜。
+    private func scheduleSearch() {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = Task {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            runSearch(forward: true)
+        }
+    }
 
     private func runSearch(forward: Bool) {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -863,10 +933,38 @@ struct TerminalPageView: View {
 
     private func reconnect() {
         guard let server else { return }
+        // 第 4 轮审计 C-17：按页防重入（见 isReconnecting 的注释）。
+        guard !isReconnecting else { return }
+        isReconnecting = true
         Task {
+            defer { isReconnecting = false }
             do {
                 let session = try await SSHConnectionManager.shared.connect(server: server)
+                // (第 13 轮 M02) 有 store 时先写回 store、页自己不动状态：
+                // store 里换了数据源，容器会按新 pageID 重建本页，新数据源由
+                // init 传进去；旧页卸载时 onDisappear 关的是旧数据源（已关过，
+                // 幂等）。顺序不能反——若先换了本页的 currentDataSource 再写回，
+                // 重建时旧页 onDisappear 读到的就是新会话，会把它关掉，重连
+                // 表面成功、终端立刻变空白。写回失败（tab 已关）时关掉新建的
+                // 连接（与 store.reconnect 同款），不留孤儿。
+                if let store = sessionStore, let ownSessionID {
+                    let old = currentDataSource
+                    old.close()
+                    if store.replaceDataSource(id: ownSessionID, dataSource: session) {
+                        return
+                    }
+                    session.close()
+                    return
+                }
+                // 旧独立入口（无 store）：保持今天的行为，本页自己换数据源。
+                // 第 4 轮审计 N-01：旧数据源必须显式关掉。只靠取消 pumpTask
+                // 停不掉它——AsyncStream 的 for await 在空闲时不响应取消，
+                // 被取消的 pump 仍挂在流上、强持有旧数据源，旧 SSH 连接就泄漏了。
+                // 关掉旧数据源会结束它的输出流，旧 pump 的 for await 随之退出。
+                // （store 层的 reconnect 已有关旧数据源，这里旧入口补上。）
+                let old = currentDataSource
                 currentDataSource = session
+                old.close()
                 // 换数据源：用 .id() 重建 SwiftTermView（新 Coordinator、新 pump）。
                 sessionID = UUID()
                 disconnected = false
@@ -878,6 +976,11 @@ struct TerminalPageView: View {
                     let oldFingerprint = HostKeyStore.shared.knownFingerprint(
                         forHost: server.host, port: server.port) ?? "未知"
                     pendingMismatch = (oldFingerprint, fingerprint, keyString)
+                default:
+                    // (第 7 轮 R7-X1) SSHConnectionError 有 9 个 case，
+                    // 只列 2 个、无 default 的 switch 编不过；其他错误
+                    // 与通用 catch 同款处理。
+                    reconnectError = error.localizedDescription
                 }
             } catch {
                 reconnectError = error.localizedDescription
@@ -1092,6 +1195,7 @@ private struct SwiftTermView: UIViewRepresentable {
         // v3：主题颜色立即生效（改 TerminalView 的颜色属性）。
         view.nativeBackgroundColor = theme.backgroundUIColor
         view.nativeForegroundColor = theme.foregroundUIColor
+        view.selectedTextBackgroundColor = theme.selectionUIColor
         // F7 链接：隐式检测开（默认就是 .implicit，这里显式定死），
         // iOS 上点按激活（默认 .tap），显式 OSC 8 与隐式 URL 都可点。
         // 激活时调 delegate requestOpenLink(source:request:)。
@@ -1207,6 +1311,27 @@ private final class CustomAccessoryBar: UIInputView {
         button.configuration = config
         button.heightAnchor.constraint(equalToConstant: 36).isActive = true
         button.addAction(UIAction { [weak self] _ in self?.onKey?(key) }, for: .touchUpInside)
+        // 第 5 轮 U-13：粘滞键只靠底色区分，读屏读不到开关状态；补上
+        // accessibilityValue 与 isSelected trait。configure() 在粘滞变化
+        // 时重建按钮，值跟着更新。
+        if key == .ctrl || key == .alt {
+            let sticky = key == .ctrl ? ctrlSticky : altSticky
+            button.accessibilityValue = sticky ? "已锁定" : "未锁定"
+            if sticky { button.accessibilityTraits.insert(.selected) }
+        }
+        // (第 16 轮 N01) 图键没有文字标题，VoiceOver 读不出名字；按 key 给
+        // 中文名。文字键自带 title，不用另设。ctrl/alt 的 value 与 selected
+        // trait（R5 U-13）一字不动。
+        if key.systemImage != nil {
+            switch key {
+            case .left: button.accessibilityLabel = "左移"
+            case .down: button.accessibilityLabel = "下移"
+            case .up: button.accessibilityLabel = "上移"
+            case .right: button.accessibilityLabel = "右移"
+            case .hideKeyboard: button.accessibilityLabel = "收起键盘"
+            default: break
+            }
+        }
         return button
     }
 
@@ -1364,11 +1489,12 @@ private final class TerminalCoordinator: NSObject, TerminalViewDelegate, UIGestu
         let theme = TerminalThemeService.theme(id: settings.terminalThemeID)
         view.nativeBackgroundColor = theme.backgroundUIColor
         view.nativeForegroundColor = theme.foregroundUIColor
+        view.selectedTextBackgroundColor = theme.selectionUIColor
         if settings.cursorColorHex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             view.caretColor = theme.cursorUIColor
         }
-        // 注意：选中颜色与粗体开关未接线——SwiftTerm 未见公开 API，
-        // 见 TerminalThemeService.swift 文件头的 v3 CI 核对说明。
+        // 注意：粗体开关未接线——SwiftTerm 未见公开 API，该设置仅存档、
+        // 不假装生效；选中颜色已接线（selectedTextBackgroundColor）。
     }
 
     /// U4 光标样式：形状 × 闪烁 → CursorStyle（已核实：
@@ -1709,20 +1835,23 @@ private final class TerminalCoordinator: NSObject, TerminalViewDelegate, UIGestu
         }
     }
 
-    // MARK: OSC 52 剪贴板互通（已通，无需再接）
+    // MARK: OSC 52 剪贴板互通（默认关，设置里可开）
     //
     // 已核实（SwiftTerm main，TerminalViewDelegate.swift）：
     // clipboardCopy 在远端发 OSC 52 写剪贴板时调，clipboardRead 在远端
-    // 发 OSC 52 查询读剪贴板时调——v1 这两个实现就是 OSC 52 的完整接线：
-    // 远端写 → UIPasteboard，远端读 → UIPasteboard。Kitty 剪贴板
+    // 发 OSC 52 查询读剪贴板时调。默认都关（第 3 轮审计 S-01/S-02）：
+    // 远端静默读剪贴板可偷走密码/令牌（高危），写剪贴板也可能被利用来投毒；
+    // 只有用户在设置里打开“允许远端读写剪贴板”才放行。Kitty 剪贴板
     // （OSC 5522）仍按 v1 走系统剪贴板 fallback，不另接。
 
     func clipboardCopy(source: TerminalView, content: Data) {
+        guard settings.allowRemoteClipboard else { return }
         UIPasteboard.general.string = String(decoding: content, as: UTF8.self)
     }
 
     func clipboardRead(source: TerminalView) -> Data? {
-        UIPasteboard.general.string?.data(using: .utf8)
+        guard settings.allowRemoteClipboard else { return nil }
+        return UIPasteboard.general.string?.data(using: .utf8)
     }
 
     // Kitty 剪贴板（OSC 5522）：v1 不提供该扩展服务，走系统剪贴板。
@@ -1911,9 +2040,15 @@ private struct TerminalPathPreviewView: View {
             let (sizeOutput, sizeCode) = try await SSHConnectionManager.shared.exec(
                 server: server, command: "stat -c %s -- \(escaped) 2>/dev/null || stat -f %z -- \(escaped) 2>/dev/null"
             )
-            guard sizeCode == 0,
-                  let size = Int64(sizeOutput.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            // (第 8 轮 L-07) 两个条件拆开报：sizeCode != 0 是“文件不存在或
+            // 读不到”，解析失败（超大文件溢出 Int64、输出带多余空白/单位）
+            // 是“无法读取文件大小”——以前共用一句文案，用户会去检查文件
+            // 是否存在，实际问题是大小解析。
+            guard sizeCode == 0 else {
                 throw SFTPError.message("文件不存在或读不到：\(remotePath)")
+            }
+            guard let size = Int64(sizeOutput.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                throw SFTPError.message("无法读取文件大小：\(remotePath)")
             }
             fileSize = size
             if size > Self.previewLimit, isTextLike {
@@ -1940,7 +2075,13 @@ private struct TerminalPathPreviewView: View {
             try await sftp.download(remotePath: remotePath, to: url)
             localURL = url
             if isImage {
-                guard let data = try? Data(contentsOf: url), let uiImage = UIImage(data: data) else {
+                // 第 5 轮 U-10：读盘 + 解码放后台做，别在 .task（主 actor）上
+                // 冻住整页；≤1MB 的图才到这里，文本分支的截断逻辑不受影响。
+                let decoded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                    guard let data = try? Data(contentsOf: url) else { return nil }
+                    return UIImage(data: data)
+                }.value
+                guard let uiImage = decoded else {
                     throw SFTPError.message("图片打不开，文件可能已损坏")
                 }
                 image = uiImage

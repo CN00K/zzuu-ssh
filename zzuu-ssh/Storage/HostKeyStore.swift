@@ -40,7 +40,21 @@ final class HostKeyStore {
     // MARK: - 私有实现（SecItem 写法与 KeychainStore 同款）
 
     private func account(forHost host: String, port: Int) -> String {
-        "\(accountPrefix)\(host):\(port)"
+        // 第 3 轮审计 N-03：host 先归一化再拼 account，否则
+        // EXAMPLE.com / example.com / example.com. / [::1] / ::1 各算一条
+        // 信任记录。方向是 fail-safe（多弹一次信任框，绝不会少弹）；
+        // 旧版按原样存的记录查不到会多弹一次，属一次性迁移成本。
+        "\(accountPrefix)\(Self.normalizedHost(host)):\(port)"
+    }
+
+    /// host 归一化：小写、去尾点、去 IPv6 方括号。
+    private static func normalizedHost(_ host: String) -> String {
+        var h = host.lowercased()
+        if h.hasSuffix(".") { h.removeLast() }
+        if h.hasPrefix("[") && h.hasSuffix("]") {
+            h = String(h.dropFirst().dropLast())
+        }
+        return h
     }
 
     private func baseQuery(account: String) -> [String: Any] {
@@ -67,15 +81,22 @@ final class HostKeyStore {
 
     private func write(_ value: String, account: String) {
         guard let data = value.data(using: .utf8) else { return }
-        let attributes: [String: Any] = [
+        // 第 3 轮审计 N-01：同 KeychainStore，accessibility 只进 Add 路径，
+        // Update 只改值（SecItemUpdate 改不了 accessibility）。
+        let updateAttributes: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
         ]
-        var status = SecItemUpdate(baseQuery(account: account) as CFDictionary, attributes as CFDictionary)
+        var status = SecItemUpdate(baseQuery(account: account) as CFDictionary, updateAttributes as CFDictionary)
         if status == errSecItemNotFound {
             var query = baseQuery(account: account)
-            query.merge(attributes) { _, new in new }
+            query[kSecValueData as String] = data
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
             status = SecItemAdd(query as CFDictionary, nil)
+        }
+        // 第 4 轮审计 C-15：同 KeychainStore，Add 报 Duplicate 时值已在，
+        // 重试一次 Update（见 KeychainStore.write 的注释）。
+        if status == errSecDuplicateItem {
+            status = SecItemUpdate(baseQuery(account: account) as CFDictionary, updateAttributes as CFDictionary)
         }
         // 写失败不抛：下次连接会重新走指纹确认，不会悄悄信任。
         _ = status

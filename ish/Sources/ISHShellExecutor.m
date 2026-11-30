@@ -1463,6 +1463,14 @@ static NSString *ish_executor_resolve_guest_executable(NSString *name, NSString 
     }
     unlock(&pids_lock);
     NSLog(@"ISHShellExecutor: SIGTERM to %d pids in group of %d", count, pid);
+    // (第 11 轮 N04) 256 棵上限静默截断：收集循环在 count == 256 时停，
+    // 超过 256 个后代的树只杀前 256 个，其余静默存活。记一条告警，
+    // 否则排障时只看 SIGTERM 日志会以为全杀了。pid 复用误杀那一半
+    // （200ms 后按 pid 重查）先不动：身份核对需内核侧提供可比的
+    // 任务身份字段 + 核实 pid 分配策略，留待真机验证后定。
+    if (count == 256) {
+        NSLog(@"ISHShellExecutor: killProcessGroup hit 256-pid cap for group of %d — additional descendants may survive", pid);
+    }
     // SIGKILL to survivors after 200 ms. Re-check the COLLECTED pids
     // (not a fresh tree walk): children reparented to init after their
     // parent died would be missed by a re-walk, but they are still the

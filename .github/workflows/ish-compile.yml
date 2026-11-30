@@ -329,7 +329,18 @@ jobs:
           # from db-ip and expands it; the bundle needs the plain
           # .csv (GeoIPService reads it from Bundle.main, and the
           # pbxproj reference stays .csv).
-          curl -fL -o zzuu-ssh/Resources/dbip-country-lite.csv.gz \
+          # (第 11 轮 N02) 只在 .gz 不存在/为空时下载：上一步刚从 .b64
+          # 还原出可用的 .gz（已验：解出 732,796 行，与 2026-11 版一致），
+          # 无条件覆盖等于 db-ip 一次不可达就让构建白白变红。还原出的
+          # .gz 与下载版是否为同一 release 以内容核过（行数一致）。
+          # (第 12 轮 R12-X2) 再加一道有效性检查：条件只查了“存在且非空”，
+          # 若还原出的 .gz 非空但损坏，gunzip 直接失败变红；先测一次，
+          # 坏了就重下（第 12 轮回归里记的缺口，概率极低，单独决策补上）。
+          if [ ! -s zzuu-ssh/Resources/dbip-country-lite.csv.gz ]; then
+            curl -fL -o zzuu-ssh/Resources/dbip-country-lite.csv.gz \
+              https://download.db-ip.com/free/dbip-country-lite-2026-11.csv.gz
+          fi
+          gunzip -t zzuu-ssh/Resources/dbip-country-lite.csv.gz || curl -fL -o zzuu-ssh/Resources/dbip-country-lite.csv.gz \
             https://download.db-ip.com/free/dbip-country-lite-2026-11.csv.gz
           gunzip -kf zzuu-ssh/Resources/dbip-country-lite.csv.gz
           test -f zzuu-ssh/Resources/dbip-country-lite.csv
@@ -350,9 +361,10 @@ jobs:
           # On failure read build-logs/13-xcodebuild.log from the FIRST
           # error: a missing file in the pbxproj (report items P-1/P-4)
           # fails here with "no such file" / "cannot find in scope"
-          # before anything else. The 24 Swift files + the GeoIP CSV
-          # the audit found missing must be added to the project first
-          # (coordinator), or this step is expected to go red.
+          # before anything else. (Round 10 audit: all 82 files on disk
+          # are in the pbxproj Sources phases, so a red build here is a
+          # real code/dependency error, not a missing-file one.
+          # 第 11 轮 N07：旧注释“须先加文件否则本步预期变红”已过期。)
           xcodebuild -project zzuu-ssh.xcodeproj \
             -target zzuu-ssh \
             -configuration Release \
@@ -404,11 +416,21 @@ jobs:
           assert ats.get("NSAllowsArbitraryLoads") is not True, "NSAllowsArbitraryLoads must not be set"
           exc = ats.get("NSExceptionDomains", {}).get("ip-api.com", {})
           assert exc.get("NSExceptionAllowsInsecureHTTPLoads") is True, f"ip-api.com ATS exception missing: {ats!r}"
-          print("Info.plist OK: 120Hz + orientations + FaceID text + ip-api.com ATS exception, no arbitrary loads")
+          # New (round 7, H-01/L-08): background task keys. A missing key
+          # silently disables background alerts (no crash, just never runs).
+          bgm = p.get("UIBackgroundModes", [])
+          assert "fetch" in bgm, f"UIBackgroundModes must contain fetch: {bgm!r}"
+          permitted = p.get("BGTaskSchedulerPermittedIdentifiers", [])
+          assert "me.zzuu.ssh.status-alert-refresh" in permitted, f"BGTaskSchedulerPermittedIdentifiers missing status-alert-refresh: {permitted!r}"
+          print("Info.plist OK: 120Hz + orientations + FaceID text + ip-api.com ATS exception, no arbitrary loads + background task keys")
           PY
           echo "== runtime assets in the bundle =="
           test -f "$app/alpine-rootfs.zip" || { echo "MISSING in bundle: alpine-rootfs.zip (first launch cannot install the rootfs)"; exit 1; }
           test -f "$app/dbip-country-lite.csv" || { echo "MISSING in bundle: dbip-country-lite.csv (offline GeoIP lookup will fail at runtime; coordinator report item P-4)"; exit 1; }
+          # (第 11 轮 N07) 小组件 appex 必须嵌进包里：pbxproj 的 Embed App
+          # Extensions 接线虽全，成品质检以前不验它——哪天 embed 被误删，
+          # 构建照样绿、IPA 里悄悄没了小组件。
+          test -d "$app/PlugIns/zzuu-sshWidgets.appex" || { echo "MISSING in bundle: PlugIns/zzuu-sshWidgets.appex (widget will not appear; check Embed App Extensions)"; exit 1; }
           echo "bundle assets OK"
           echo "== AOT images linked into the binary (expect 6) =="
           aot_count="$(nm -gU "$app/zzuu-ssh" | grep -c '_ish_aot_module_' || true)"

@@ -282,9 +282,13 @@ struct FilePreviewView: View {
             tempURL = url
             switch kind {
             case .image:
-                // UIImage 直接读文件；读不到（损坏/格式不对）就报预览失败。
-                guard let data = try? Data(contentsOf: url),
-                      let uiImage = UIImage(data: data) else {
+                // 第 5 轮 U-10：读盘 + 解码放后台做（.task 在主 actor 上，
+                // 大图点开会冻一瞬）；与文本分支的 loadTextPreview 同款写法。
+                let decoded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                    guard let data = try? Data(contentsOf: url) else { return nil }
+                    return UIImage(data: data)
+                }.value
+                guard let uiImage = decoded else {
                     throw SFTPError.message("图片打不开，文件可能已损坏")
                 }
                 image = uiImage
@@ -421,6 +425,44 @@ private struct ZoomableImageView: View {
                         }
                     }
                 }
+        }
+        // 第 5 轮 U-13：缩放只有手势（双指/双击），VoiceOver 用户够不到；
+        // 底部加三个按钮版（放大/缩小/复位），与手势同一套状态。
+        .overlay(alignment: .bottom) {
+            HStack(spacing: 16) {
+                Button {
+                    scale = max(1, scale - 0.5)
+                    lastScale = scale
+                    if scale == 1 {
+                        offset = .zero
+                        lastOffset = .zero
+                    }
+                } label: {
+                    Image(systemName: "minus.magnifyingglass")
+                }
+                .accessibilityLabel("缩小")
+                Button {
+                    scale = 1
+                    lastScale = 1
+                    offset = .zero
+                    lastOffset = .zero
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                }
+                .accessibilityLabel("复位")
+                Button {
+                    scale = min(5, scale + 0.5)
+                    lastScale = scale
+                } label: {
+                    Image(systemName: "plus.magnifyingglass")
+                }
+                .accessibilityLabel("放大")
+            }
+            .font(.title3)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(.ultraThinMaterial, in: Capsule())
+            .padding(.bottom, 16)
         }
     }
 }

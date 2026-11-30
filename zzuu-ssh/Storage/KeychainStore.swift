@@ -64,6 +64,24 @@ final class KeychainStore {
         delete(account: "generatedkey:\(keyID.uuidString)")
     }
 
+    /// 设备重启后首次解锁前 Keychain 是否拒绝读取（第 8 轮 L-01）：
+    /// kSecAttrAccessibleAfterFirstUnlock 下，read 失败分不清“没存过”
+    /// 还是“锁着”，凭据明明存在却读不到。密码与私钥两个 account 都探：
+    /// 任一报 errSecInteractionNotAllowed 即锁着（只用密码登录的服务器
+    /// 没有私钥条目，单探密码会漏私钥登录的；反之亦然）。
+    func isLocked(for serverID: UUID) -> Bool {
+        for account in ["password:\(serverID.uuidString)", "privatekey:\(serverID.uuidString)"] {
+            var query = baseQuery(account: account)
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var item: CFTypeRef?
+            if SecItemCopyMatching(query as CFDictionary, &item) == errSecInteractionNotAllowed {
+                return true
+            }
+        }
+        return false
+    }
+
     // MARK: - 私有实现
 
     private func baseQuery(account: String) -> [String: Any] {
@@ -90,16 +108,26 @@ final class KeychainStore {
 
     private func write(_ value: String, account: String) throws {
         guard let data = value.data(using: .utf8) else { return }
-        var attributes: [String: Any] = [
+        // 第 3 轮审计 N-01：SecItemUpdate 改不了 accessibility（文档限制，
+        // 各版本行为不一），只把 kSecAttrAccessible 放进 Add 路径；
+        // Update 只改值。反正全仓库都用同一档 accessibility，行为不变。
+        let updateAttributes: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
         ]
         // 已存在就更新，不存在就新增
-        var status = SecItemUpdate(baseQuery(account: account) as CFDictionary, attributes as CFDictionary)
+        var status = SecItemUpdate(baseQuery(account: account) as CFDictionary, updateAttributes as CFDictionary)
         if status == errSecItemNotFound {
             var query = baseQuery(account: account)
-            query.merge(attributes) { _, new in new }
+            query[kSecValueData as String] = data
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
             status = SecItemAdd(query as CFDictionary, nil)
+        }
+        // 第 4 轮审计 C-15：Update→Add 不是原子的。两路并发写同一
+        // account 时两路的 Update 都报 NotFound、都去 Add，第二路拿
+        // errSecDuplicateItem——值其实已写进去（第一路写成功），但第二路
+        // 仍按失败处理。Duplicate 说明值已在，重试一次 Update 即成功。
+        if status == errSecDuplicateItem {
+            status = SecItemUpdate(baseQuery(account: account) as CFDictionary, updateAttributes as CFDictionary)
         }
         guard status == errSecSuccess else {
             throw KeychainError.operationFailed(status)

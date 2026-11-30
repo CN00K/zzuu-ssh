@@ -6,11 +6,10 @@
 //  可导出分享（JSON）。
 //  U25：粗体模式与“粗体当亮色”只是设置项（见 AppSettings.terminalBoldMode /
 //  boldAsBright）——SwiftTerm 未见公开的粗体开关 API，本文件只把亮色放进
-//  调色板（palette[8...15]）供以后接线；v3 CI 核对 SwiftTerm 是否有
-//  TerminalOptions / TerminalView 侧的粗体开关，有则在
-//  TerminalCoordinator.applyPreferences 里接上，没有则该设置仅存档、
-//  不假装生效。选中颜色同理：本文件不猜 SwiftTerm 的选中色属性名，
-//  只存 selectionHex，CI 核对后再接线。
+//  调色板（palette[8...15]）供以后接线；没有则该设置仅存档、
+//  不假装生效。选中颜色已接线：SwiftTerm 有公开 API
+//  selectedTextBackgroundColor（iOSTerminalView.swift），
+//  在 TerminalPageView 的创建处与 applyTheme 里接上。
 //  注意：本机无 Swift 工具链，未编译过；API 拿不准处已留注释，v3 CI 编译时核对。
 
 import SwiftUI
@@ -37,6 +36,7 @@ struct TerminalTheme: Codable, Equatable, Identifiable {
     var backgroundUIColor: UIColor { UIColor(Color(hexString: backgroundHex)) }
     var foregroundUIColor: UIColor { UIColor(Color(hexString: foregroundHex)) }
     var cursorUIColor: UIColor { UIColor(Color(hexString: cursorHex)) }
+    var selectionUIColor: UIColor { UIColor(Color(hexString: selectionHex)) }
 
     /// 亮色（palette[8...15]），粗体当亮色时用。
     var brightPalette: [String] { Array(palette.dropFirst(8).prefix(8)) }

@@ -174,6 +174,10 @@ struct SFTPTextEditorView: View {
     @State private var isLoading = true
     @State private var loadError: String?
     @State private var isSaving = false
+    /// (第 14 轮 N02) 保存进行中退出了编辑器：onDisappear 那时因 isSaving
+    /// 跳过了删除；若保存最终失败，saveFile 的失败分支凭这个标志删临时文件
+    ///（视图已不在，重试入口不存在，留着也没用）。视图还在时恒为 false。
+    @State private var dismissedDuringSave = false
     @State private var saveError: String?
     @State private var showLargeFileWarning = false
     @State private var showSaveConfirm = false
@@ -241,6 +245,17 @@ struct SFTPTextEditorView: View {
                 Text(saveError ?? "")
             }
             .onDisappear {
+                // (第 13 轮 N02) 保存进行中时别删：saveFile 的 write 与 upload
+                // 之间有一次 Task 切换，dismiss 恰好落在这个间隙会把 upload
+                // 还没打开的临时文件删掉，保存报“无法读取本地文件”。保存成功后
+                // saveFile 自己删（见下），这里只删“没在保存”的情况。
+                guard !isSaving else {
+                    // (第 14 轮 N02) 保存进行中退出：记下来，保存最终失败时
+                    // saveFile 的失败分支会删临时文件（视图已不在，保存按钮
+                    // 这个重试入口不存在了，留着也没用）。
+                    dismissedDuringSave = true
+                    return
+                }
                 // 临时文件随编辑器关闭清理掉（保存成功后也一样删，不留副本）。
                 if let tempURL {
                     try? FileManager.default.removeItem(at: tempURL)
@@ -290,11 +305,16 @@ struct SFTPTextEditorView: View {
             let url = FileManager.default.temporaryDirectory
                 .appendingPathComponent(UUID().uuidString + "-" + entry.name)
             try await sftp.download(remotePath: entry.path, to: url)
+            // (第 12 轮 R12-N04) 下载成功后立刻记下临时路径（与预览页同款）：
+            // 以前是解码成功后才赋值，解码失败（非 UTF-8）时 onDisappear
+            // 够不到文件，永久留在 tmp。重试前先清掉上一份，否则新赋值
+            // 会丢掉旧指针、旧文件一样泄漏。
+            if let old = tempURL { try? FileManager.default.removeItem(at: old) }
+            tempURL = url
             // 读文件放后台，不占主线程。
             let content = try await Task.detached(priority: .userInitiated) {
                 try String(contentsOf: url, encoding: .utf8)
             }.value
-            tempURL = url
             text = content
             hasLoaded = true
             isLoading = false
@@ -316,10 +336,23 @@ struct SFTPTextEditorView: View {
             }.value
             try await sftp.upload(localURL: tempURL, to: entry.path)
             isSaving = false
+            // (第 13 轮 N02) 保存成功后自己删临时文件并清指针：用户可能在保存
+            // 进行中就退出了编辑器，onDisappear 那时因 isSaving 跳过了删除，
+            // 之后不会再跑第二次；这里删了就不会漏。失败时不删（临时文件里是
+            // 用户未保存的修改，重试保存还要读它）。
+            try? FileManager.default.removeItem(at: tempURL)
+            self.tempURL = nil
             onSaved?()
             dismiss()
         } catch {
             isSaving = false
+            // (第 14 轮 N02) 退出中保存失败：视图已不在，保存按钮这个重试入口
+            // 不存在了，临时文件留着也没用，删掉；视图还在时不删（临时文件里是
+            // 用户未保存的修改，保存按钮就是重试入口，重写临时文件再上传）。
+            // 删了也不影响万一视图又回来的重试：write 会重建文件。
+            if dismissedDuringSave {
+                try? FileManager.default.removeItem(at: tempURL)
+            }
             saveError = error.localizedDescription
         }
     }

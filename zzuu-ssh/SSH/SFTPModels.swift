@@ -6,7 +6,7 @@ import Foundation
 
 /// SFTP 目录里的一项。属性直接取自 NAME 包里的 ATTRS（不解析 longname），
 /// 文件类型取 permissions 的 S_IFMT 位。
-public struct SFTPEntry {
+public struct SFTPEntry: Equatable {
 
     /// 文件名（不含路径）。
     public let name: String

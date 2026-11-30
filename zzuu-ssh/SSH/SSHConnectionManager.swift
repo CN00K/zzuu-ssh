@@ -34,11 +34,38 @@ import Logging
 import NIOSSH
 import SwiftData
 
+/// 服务器连接快照：只读值类型，Sendable（第 4 轮审计 C-06）。
+/// Server 是 @Model，归 @MainActor 的 ModelContext 管，不能在后台线程读；
+/// 引擎入口先在 MainActor 上把它拍成快照，往下只传快照，不传 @Model。
+/// 只有建连需要的字段；显示用的 name 也带上（connect() 的会话标题用）。
+private struct ServerSnapshot: Sendable {
+    let id: UUID
+    let name: String
+    let host: String
+    let port: Int
+    let username: String
+    let authMethod: AuthMethod
+
+    /// 必须在 MainActor 上调（读 @Model 的字段）。
+    init(_ server: Server) {
+        self.id = server.id
+        self.name = server.name
+        self.host = server.host
+        self.port = server.port
+        self.username = server.username
+        self.authMethod = server.authMethod
+    }
+}
+
 // MARK: - 错误（中文）
 
 public enum SSHConnectionError: Error, LocalizedError {
     /// 钥匙串里既没有密码也没有私钥。
     case noCredentials
+    /// 设备重启后尚未解锁：Keychain 拒绝读取，凭据明明存在却读不到
+    ///（第 8 轮 L-01）。不要报成 noCredentials（“请先填写密码”），
+    /// 用户会以为凭据丢了。
+    case keychainLocked
     /// 私钥解析失败 / 不支持（RSA、加密私钥、SEC1 等），附原因。
     case unsupportedKey(String)
     /// host key 与存过的不同：疑似中间人，拒绝连接。
@@ -61,6 +88,8 @@ public enum SSHConnectionError: Error, LocalizedError {
         switch self {
         case .noCredentials:
             return "没有可用的登录凭据：请先在服务器设置里填写密码或导入私钥"
+        case .keychainLocked:
+            return "设备重启后尚未解锁，凭据暂时读不到，解锁后重试"
         case .unsupportedKey(let reason):
             return reason
         case .hostKeyMismatch(let fingerprint, _):
@@ -141,27 +170,30 @@ final class SSHUserAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @unchec
         availableMethods: NIOSSHAvailableUserAuthenticationMethods,
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     ) {
+        // 第 4 轮审计 C-16：锁内只做“选哪个方法、记 tried 标记”，
+        // 把选好的 offer 取出来，解锁后再调 succeed。NSLock 不可重入，
+        // NIOSSH 若同步回调用 nextAuthenticationType 会死锁；
+        // 与 host key delegate 的写法对齐（锁内只记结论，锁外调 promise）。
+        let offer: NIOSSHUserAuthenticationOffer?
         lock.lock()
-        defer { lock.unlock() }
-
         if let privateKey, !triedPublicKey, availableMethods.contains(.publicKey) {
             triedPublicKey = true
-            nextChallengePromise.succeed(NIOSSHUserAuthenticationOffer(
+            offer = NIOSSHUserAuthenticationOffer(
                 username: username,
                 serviceName: "",
-                offer: .privateKey(.init(privateKey: privateKey))))
-            return
-        }
-        if let password, !triedPassword, availableMethods.contains(.password) {
+                offer: .privateKey(.init(privateKey: privateKey)))
+        } else if let password, !triedPassword, availableMethods.contains(.password) {
             triedPassword = true
-            nextChallengePromise.succeed(NIOSSHUserAuthenticationOffer(
+            offer = NIOSSHUserAuthenticationOffer(
                 username: username,
                 serviceName: "",
-                offer: .password(.init(password: password))))
-            return
+                offer: .password(.init(password: password)))
+        } else {
+            _exhausted = true
+            offer = nil
         }
-        _exhausted = true
-        nextChallengePromise.succeed(nil)
+        lock.unlock()
+        nextChallengePromise.succeed(offer)
     }
 }
 
@@ -197,7 +229,15 @@ final class SSHHostKeyDelegate: NIOSSHClientServerAuthenticationDelegate, @unche
         // 已核实：NIOSSH 提供 String(openSSHPublicKey:)（另见 veloworkspaces 的实战文章）。
         // v3 CI 第一批核对：fork（Wellz26/Joannis 0.3.x）里该符号是否存在。
         let presented = String(openSSHPublicKey: hostKey)
-        let fingerprint = SSHHostKeyFingerprint.fingerprint(ofOpenSSHKeyLine: presented) ?? "无法计算"
+        // 第 3 轮审计 S-06：指纹算不出来就别给“信任”按钮——指纹是信任
+        // 对话框里唯一能核对的标识，没它用户无法确认密钥。直接硬失败，
+        // 不设 outcome（留 .notEvaluated，mapChainError 会跳过），视图层
+        // 按普通连接失败处理，不弹信任框。正常服务器不应走到这里
+        //（NIOSSH 给的密钥总能算出指纹）。
+        guard let fingerprint = SSHHostKeyFingerprint.fingerprint(ofOpenSSHKeyLine: presented) else {
+            validationCompletePromise.fail(SSHConnectionError.connectionFailed("无法验证主机密钥指纹。"))
+            return
+        }
         if let known = knownKey {
             if SSHHostKeyFingerprint.sameKey(presented, known) {
                 setOutcome(.trusted)
@@ -242,8 +282,10 @@ public final class SSHConnectionManager {
 
     /// 连服务器并开一个交互式 shell 会话。调用方持有返回的会话，用完调 `close()`。
     public func connect(server: Server) async throws -> SSHShellSession {
-        let client = try await connectCitadelClient(to: server)
-        let session = SSHShellSession(title: server.name, client: client)
+        // 第 4 轮审计 C-06：先在 MainActor 上拍快照，往下只传快照。
+        let snapshot = await MainActor.run { ServerSnapshot(server) }
+        let client = try await connectCitadelClient(to: snapshot)
+        let session = SSHShellSession(title: snapshot.name, client: client)
         do {
             try await session.start()
         } catch {
@@ -256,7 +298,9 @@ public final class SSHConnectionManager {
     /// 连服务器并开一个 SFTP 客户端（每次新建一条独立连接，与终端连接分开）。
     /// 调用方持有返回的客户端，用完调 `close()`。
     public func openSFTP(server: Server) async throws -> SFTPClient {
-        let client = try await connectCitadelClient(to: server)
+        // 第 4 轮审计 C-06：先在 MainActor 上拍快照，往下只传快照。
+        let snapshot = await MainActor.run { ServerSnapshot(server) }
+        let client = try await connectCitadelClient(to: snapshot)
         do {
             // logger 显式传：openSFTP(logger:) 有该参数（L779 实读），
             // 是否带默认值未确认，显式传最稳。
@@ -283,23 +327,65 @@ public final class SSHConnectionManager {
     public func exec(
         server: Server,
         command: String,
-        onOutput: ((Data) -> Void)? = nil
+        onOutput: ((Data) -> Void)? = nil,
+        // (第 7 轮 M-04) 超时做成参数，默认 600；后台告警路径传 10，
+        // 前台轮询传 30（第 9 轮 M-04 / H-01；第 10 轮 N-03：旧注释写 20 已过期）。
+        timeoutSeconds: Int64? = nil
     ) async throws -> (output: String, exitCode: Int) {
-        let client = try await connectCitadelClient(to: server)
-        defer { Task { try? await client.close() } }
+        // 第 4 轮审计 C-06：先在 MainActor 上拍快照，往下只传快照。
+        let snapshot = await MainActor.run { ServerSnapshot(server) }
+        // (第 8 轮 M-07) 超时夹到 1...3600 秒：负数 / 0 / 极大值直达
+        // UInt64(...) * 1_000_000_000 会 trap（0 则是“立即超时”，
+        // exec 恒失败且文案误导）。调用方目前只传 10（后台）/ 30（前台轮询）
+        // / nil，夹取不改变任何现有调用的行为（第 10 轮 N-03：旧注释写 20 已过期）。
+        let timeout = min(max(timeoutSeconds ?? Self.execTimeoutSeconds, 1), 3600)
+        // (第 8 轮 H-01) 建连也要进同一场赛跑：以前 connect 在 TaskGroup
+        // 之前跑，建连时间（每跳 TCP 30 秒 + 握手 10 秒，多跳累加）完全在
+        // 超时之外，后台 20 秒超时在死服务器上是摆设，取消也穿不进去。
+        // 建连与执行流在同一条子任务链上，不能拆成两个子任务——超时侧赢了
+        // 但建连刚好成功时，client 会被关掉而执行流拿到已关的 client
+        //（回归检查：H-01 修法 vs C-07 的复核点）。
+        // client 只活在这条链里，链结束就关（成功 / 失败 / 取消都关），
+        // 外层不再持有它；C-07 的“关 client 终结流”仍在链内做。
+        // 需真机验证：Citadel 的 connect 是否响应 Task 取消——若不响应，
+        // 超时后 TaskGroup 仍会等建连子任务跑完才退出（与今天的行为相同，
+        // 不更差）；若响应，exec 在 timeout 秒内返回 .timeout。
         return try await withThrowingTaskGroup(of: (output: String, exitCode: Int).self) { group in
             group.addTask {
-                try await Self.runExecStream(on: client, command: command, onOutput: onOutput)
+                try Task.checkCancellation()
+                let client = try await connectCitadelClient(to: snapshot)
+                do {
+                    // 建连回来后（Citadel 若不响应取消，建连可能在取消后
+                    // 仍返回一个 client）：先核对取消再跑流，别让已取消的
+                    // 任务又开一条新流；这里抛错时 catch 里会关掉 client。
+                    try Task.checkCancellation()
+                    let result = try await Self.runExecStream(on: client, command: command, onOutput: onOutput)
+                    try? await client.close()
+                    return result
+                } catch {
+                    // 第 4 轮审计 C-07：超时后只 cancelAll 不够——
+                    // TaskGroup 退出时会等被取消的子任务跑完，Citadel 流若不响应
+                    // 取消，exec 会在超时后继续挂起。关 client 是终结流的可靠手段
+                    //（与 SSHShellSession.pump 的做法一致），关完流会结束，
+                    // group 才能退出。
+                    try? await client.close()
+                    throw error
+                }
             }
             group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(Self.execTimeoutSeconds) * 1_000_000_000)
+                try await Task.sleep(nanoseconds: UInt64(timeout) * 1_000_000_000)
                 throw SSHConnectionError.timeout
             }
-            guard let result = try await group.next() else {
-                throw SSHConnectionError.timeout
+            do {
+                guard let result = try await group.next() else {
+                    throw SSHConnectionError.timeout
+                }
+                group.cancelAll()
+                return result
+            } catch {
+                group.cancelAll()
+                throw error
             }
-            group.cancelAll()
-            return result
         }
     }
 
@@ -308,7 +394,23 @@ public final class SSHConnectionManager {
     /// 给 PortForwardingService 用：建一条带跳板链的 Citadel 连接，
     /// 调用方持有 client，用完自己 `try? await client.close()`。
     func citadelClient(for server: Server) async throws -> Citadel.SSHClient {
-        try await connectCitadelClient(to: server)
+        // 第 4 轮审计 C-06：先在 MainActor 上拍快照，往下只传快照。
+        let snapshot = await MainActor.run { ServerSnapshot(server) }
+        return try await connectCitadelClient(to: snapshot)
+    }
+
+    /// 给 PortForwardingService 用：按 id 读服务器、同一线程内拍快照、再建连。
+    /// (第 15 轮 N05) 与 citadelClient(for:) 不同：loadServer 与拍快照在同一
+    /// 同步块里完成，不跨 await、不跨线程——Server 对象不出它被读出的线程
+    ///（C-06 在 resolveChain 那路已是同款；以前是 startConnection 在
+    /// Task.detached 里 loadServer，再进 citadelClient(for:) 到 MainActor 上
+    /// 拍快照，对象跨了线程）。读不到时报“服务器已被删除”，与原来 startConnection
+    /// 里的报错一字相同，catch 里关 pendingClient 的口径不变。
+    func citadelClient(forServerID id: UUID) async throws -> Citadel.SSHClient {
+        guard let server = Self.loadServer(id: id) else {
+            throw SSHConnectionError.connectionFailed("服务器已被删除")
+        }
+        return try await connectCitadelClient(to: ServerSnapshot(server))
     }
 
     /// 按 id 读一台服务器（跳板链解析、端口转发都用它）。
@@ -338,16 +440,16 @@ public final class SSHConnectionManager {
         let authDelegate: SSHUserAuthDelegate
     }
 
-    private func makeSettings(for server: Server) throws -> HopSettings {
-        let (password, privateKey) = try credentials(for: server)
-        let authDelegate = SSHUserAuthDelegate(username: server.username, password: password, privateKey: privateKey)
+    private func makeSettings(for snapshot: ServerSnapshot) throws -> HopSettings {
+        let (password, privateKey) = try credentials(for: snapshot)
+        let authDelegate = SSHUserAuthDelegate(username: snapshot.username, password: password, privateKey: privateKey)
         let hostKeyDelegate = SSHHostKeyDelegate(
-            knownKey: HostKeyStore.shared.knownKey(forHost: server.host, port: server.port))
+            knownKey: HostKeyStore.shared.knownKey(forHost: snapshot.host, port: snapshot.port))
         // authenticationMethod 闭包每次调用都包同一个 delegate（见文件头注释）。
         // v3 CI 核对：闭包被调多次时 delegate 状态是否如预期（重连 .never，不应再调）。
         let settings = SSHClientSettings(
-            host: server.host,
-            port: server.port,
+            host: snapshot.host,
+            port: snapshot.port,
             authenticationMethod: { SSHAuthenticationMethod.custom(authDelegate) },
             hostKeyValidator: .custom(hostKeyDelegate)
         )
@@ -356,16 +458,16 @@ public final class SSHConnectionManager {
 
     /// 读凭据：密码登录只读密码；私钥登录解析私钥（失败直接报清楚），
     /// 再顺带读密码当第二手（私钥先试、密码后试）。
-    private func credentials(for server: Server) throws -> (password: String?, privateKey: NIOSSHPrivateKey?) {
+    private func credentials(for snapshot: ServerSnapshot) throws -> (password: String?, privateKey: NIOSSHPrivateKey?) {
         let password: String?
         var privateKey: NIOSSHPrivateKey?
 
-        switch server.authMethod {
+        switch snapshot.authMethod {
         case .password:
-            password = KeychainStore.shared.password(for: server.id)
+            password = KeychainStore.shared.password(for: snapshot.id)
         case .privateKey:
             // 有私钥先试公钥：解析失败直接报清楚（RSA / 加密私钥都在这里拦下）。
-            if let pem = KeychainStore.shared.privateKeyPEM(for: server.id) {
+            if let pem = KeychainStore.shared.privateKeyPEM(for: snapshot.id) {
                 do {
                     privateKey = try OpenSSHKeyParser.parse(pem)
                 } catch let error as OpenSSHKeyError {
@@ -373,10 +475,16 @@ public final class SSHConnectionManager {
                 }
             }
             // 公钥之后再试密码（钥匙串里有密码时才有这一手）。
-            password = KeychainStore.shared.password(for: server.id)
+            password = KeychainStore.shared.password(for: snapshot.id)
         }
 
         guard password != nil || privateKey != nil else {
+            // (第 8 轮 L-01) 凭据读不到时先分清是“没填”还是“设备未解锁”：
+            // 重启后首次解锁前 Keychain 拒绝读取，报“没填密码”会误导用户
+            // 以为凭据丢了；后台路径上仍是静默跳过（fetchOnce 失败 → 不告警）。
+            if KeychainStore.shared.isLocked(for: snapshot.id) {
+                throw SSHConnectionError.keychainLocked
+            }
             throw SSHConnectionError.noCredentials
         }
         return (password, privateKey)
@@ -384,14 +492,24 @@ public final class SSHConnectionManager {
 
     /// 解析跳板链：id → Server；链里缺失的（服务器已被删）直接报错，
     /// 不跳过、不静默直连目标。
-    private func resolveChain(_ chain: [UUID], target: Server) throws -> [Server] {
-        var hops: [Server] = []
+    private func resolveChain(_ chain: [UUID], target: ServerSnapshot) throws -> [ServerSnapshot] {
+        // (第 12 轮 R12-N07) 链太长直接报错：每跳最坏 30 秒建连 + 10 秒握手，
+        // 5 跳死链路能把 connect/openSFTP 挂起几分钟，且 openSFTP 不响应取消
+        //（第 10 轮已注明）。上限 3 跳；connect/openSFTP 的总超时是另一回事，
+        // 留待第 13 轮状态机专场定方案，不要顺手包 TaskGroup。
+        guard chain.count <= 3 else {
+            throw SSHConnectionError.connectionFailed("跳板链太长，最多支持 3 跳")
+        }
+        var hops: [ServerSnapshot] = []
         for hopID in chain {
             guard hopID != target.id else { continue }
             guard let hop = Self.loadServer(id: hopID) else {
                 throw SSHConnectionError.connectionFailed("跳板机已被删除，请在跳板机设置里重新选择")
             }
-            hops.append(hop)
+            // 第 4 轮审计 C-06：跳板机是 loadServer 现建的独立 context
+            // 读出来的，同步转快照（同一线程内读完，不跨 await），
+            // 不带 Server 对象往下走。
+            hops.append(ServerSnapshot(hop))
         }
         return hops
     }
@@ -402,17 +520,33 @@ public final class SSHConnectionManager {
     /// ae8562f ClientSession.swift L239–245 实读）；v1 的“总 30 秒”语义
     /// 在多跳下不再是单次上限，见汇报。
     /// 失败时按各跳 delegate 的结论翻译错误（见 mapChainError）。
-    private func connectCitadelClient(to server: Server) async throws -> Citadel.SSHClient {
-        let chain = await JumpHostStore.shared.chain(for: server.id)
-        let hops = try resolveChain(chain, target: server)
-        let prepared = try (hops + [server]).map(makeSettings(for:))
+    private func connectCitadelClient(to snapshot: ServerSnapshot) async throws -> Citadel.SSHClient {
+        // (第 8 轮 H-01) 调用方取消后别再开始一次注定作废的建连
+        //（exec 的建连链里已有检查，这里是 connect / openSFTP / 端口转发
+        // 共用的入口，补一道同样的一行检查）。
+        try Task.checkCancellation()
+        let chain = await JumpHostStore.shared.chain(for: snapshot.id)
+        let hops = try resolveChain(chain, target: snapshot)
+        let prepared = try (hops + [snapshot]).map(makeSettings(for:))
+        // (第 13 轮 N01) client 提在 do 块外：中途某跳 jump 失败时 catch 里
+        // 要关掉已连上的前一跳 client；放 do 块里 catch 够不到它，会漏一条
+        // 连接（调用方拿不到它，manager 也不持有它）。关法与 openSFTP 的
+        // 失败路径同款（detached 关，不阻塞抛错路径）。
+        var client: Citadel.SSHClient?
         do {
-            var client = try await Citadel.SSHClient.connect(to: prepared[0].settings)
+            var connecting = try await Citadel.SSHClient.connect(to: prepared[0].settings)
+            client = connecting
             for hop in prepared.dropFirst() {
-                client = try await client.jump(to: hop.settings)
+                connecting = try await connecting.jump(to: hop.settings)
+                // 每跳成功都更新：中途某跳失败时 catch 要关的是最新那个
+                // live client，只在循环结束后赋值的话失败时读到的是 nil。
+                client = connecting
             }
-            return client
+            return connecting
         } catch {
+            if let client {
+                Task { try? await client.close() }
+            }
             throw mapChainError(error, prepared: prepared)
         }
     }
@@ -465,6 +599,11 @@ public final class SSHConnectionManager {
     /// 取退出码（非 0 不抛错）。输出只攒在 Data 里逐块追加，不整块进内存
     /// 之外再攒一份——大输出时内存占用与输出本身相当，这是 v1 同款取舍。
     /// 600 秒总超时由 exec 的 TaskGroup 赛跑实现，这里不管。
+    /// (第 8 轮 L-08) 累积输出上限 1MB：exec 是通用入口，服务端输出异常大
+    ///（如进程数极多的 ps）时按输出本身占内存；超了只记截断、不再往 Data
+    /// 里攒，但流继续消费（退出码仍要取），onOutput 实时回调也不受影响。
+    private static let maxOutputBytes = 1_048_576
+
     private static func runExecStream(
         on client: Citadel.SSHClient,
         command: String,
@@ -476,19 +615,32 @@ public final class SSHConnectionManager {
         let stream = try await client.executeCommandStream(command, environment: [], inShell: true)
         var output = Data()
         var exitCode = 0
+        var truncated = false
         do {
             for try await event in stream {
                 switch event {
                 case .stdout(var buffer):
                     let chunk = buffer.readData(length: buffer.readableBytes) ?? Data()
                     if !chunk.isEmpty {
-                        output.append(chunk)
+                        if output.count < Self.maxOutputBytes {
+                            let remaining = Self.maxOutputBytes - output.count
+                            if chunk.count > remaining { truncated = true }
+                            output.append(contentsOf: chunk.prefix(remaining))
+                        } else {
+                            truncated = true
+                        }
                         onOutput?(chunk)
                     }
                 case .stderr(var buffer):
                     let chunk = buffer.readData(length: buffer.readableBytes) ?? Data()
                     if !chunk.isEmpty {
-                        output.append(chunk)
+                        if output.count < Self.maxOutputBytes {
+                            let remaining = Self.maxOutputBytes - output.count
+                            if chunk.count > remaining { truncated = true }
+                            output.append(contentsOf: chunk.prefix(remaining))
+                        } else {
+                            truncated = true
+                        }
                         onOutput?(chunk)
                     }
                 }
@@ -496,6 +648,11 @@ public final class SSHConnectionManager {
         } catch let failed as SSHClient.CommandFailed {
             // 非 0 退出：流以抛错终结，抛错前的 chunk 已全部产出，不丢。
             exitCode = failed.exitCode
+        }
+        if truncated {
+            // 尾注只追加在返回串末尾：状态解析只认 __ZZUU__ 标记段，
+            // 尾注不影响它；快捷安装的用户能看到输出被截断了。
+            output.append(Data("\n…（输出过长，已截断，只保留前 1MB）".utf8))
         }
         return (String(decoding: output, as: UTF8.self), exitCode)
     }

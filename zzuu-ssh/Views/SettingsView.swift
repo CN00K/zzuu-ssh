@@ -8,6 +8,9 @@ import SwiftUI
 /// 挂 .preferredColorScheme 实现，不在这里改。
 struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
+    // (第 6 轮审计 I-01) 本地环境重置：确认框 + 结果文案。
+    @State private var showResetConfirm = false
+    @State private var resetMessage: String?
 
     var body: some View {
         // @Bindable 才能拿到 $settings.fontSize 这种绑定。
@@ -83,10 +86,14 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else if biometricLock.isEnabled {
-                    Text("打开后，下次启动 App 需要\(biometricLock.biometryLabel)解锁；识别失败不会退到密码解锁。")
+                    Text("打开后，下次启动 App 需要\(biometricLock.biometryLabel)解锁；识别失败不会退到密码解锁。生物锁只锁界面，不锁后台同步/状态检查（后台任务仍可读钥匙串，第 3 轮审计 S-07）。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                Toggle("允许远端读写剪贴板（OSC 52）", isOn: $settings.allowRemoteClipboard)
+                Text("打开后，连接的服务器可通过 OSC 52 读写本机剪贴板；关闭时远端既读不到也写不进。默认关闭。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 NavigationLink {
                     KeyManagementView()
                 } label: {
@@ -172,6 +179,31 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("本地终端") {
+                // (第 6 轮审计 I-01) rootfs 升级或损坏到自愈修不好时，
+                // 本地终端永久死机：失败页只有“重试”，会原样再抛同一个错。
+                // 这里给重置入口：删 rootfs，下次启动时重新安装。
+                Button(role: .destructive) {
+                    showResetConfirm = true
+                } label: {
+                    Label("重置本地环境（rootfs）", systemImage: "trash")
+                }
+                Text("删除 rootfs，下次启动本地终端时重新安装；/root 会先备份，下次启动时恢复；正在运行的本地终端会停掉。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if let resetMessage {
+                    Text(resetMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .alert("重置本地环境？", isPresented: $showResetConfirm) {
+                Button("重置", role: .destructive) { resetLocalEnvironment() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("删除 rootfs，下次启动时重新安装；/root 会先备份，下次启动时恢复。正在运行的本地终端会停掉。")
+            }
+
             Section("关于") {
                 aboutRow(label: "名称", value: "zzuu-ssh")
                 aboutRow(label: "版本", value: "v1")
@@ -181,6 +213,21 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("设置")
+    }
+
+    /// (第 6 轮审计 I-01) 重置本地环境：删 rootfs，下次启动重装。
+    /// ISHRuntime.reset(keepUserData: true) 会先备份 /root（第 6 轮 I-06：
+    /// 备份失败时 reset 直接失败，不会静默丢数据）。结果写在 Section 里，
+    /// 不弹 alert、不阻塞本地使用。
+    private func resetLocalEnvironment() {
+        Task {
+            do {
+                try await ISHRuntime.shared.reset(keepUserData: true)
+                resetMessage = "已重置本地环境，下次启动本地终端时重新安装 rootfs。"
+            } catch {
+                resetMessage = "重置失败：\(error.localizedDescription)"
+            }
+        }
     }
 
     private func appearanceRow(
