@@ -182,7 +182,7 @@ final class ServerStatusService {
         guard pollTask == nil else { return }
         pollGeneration += 1
         let generation = pollGeneration
-        pollTask = Task { [weak self] @MainActor in
+        pollTask = Task { @MainActor [weak self] in
             while let self, !Task.isCancelled {
                 // (第 9 轮 H-01) 前台轮询显式传短超时：建连+执行总计 30 秒，
                 // 不再是 exec 默认 600 秒（第 8 轮 H-01 的总计语义不变）。
@@ -335,8 +335,8 @@ final class ServerStatusService {
         for line in text.components(separatedBy: "\n") {
             let fields = line.split(separator: " ", omittingEmptySubsequences: true)
             guard fields.count >= 2 else { continue }
-            if fields[0] == "MemTotal:", totalKB = Double(fields[1])
-            if fields[0] == "MemAvailable:", availableKB = Double(fields[1])
+            if fields[0] == "MemTotal:" { totalKB = Double(fields[1]) }
+            if fields[0] == "MemAvailable:" { availableKB = Double(fields[1]) }
         }
         // (第 8 轮 L-02) 非有限数按“读不到”处理（同 parseFree）。
         guard let total = totalKB, total.isFinite,

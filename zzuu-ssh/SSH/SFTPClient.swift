@@ -141,12 +141,12 @@ public final class SFTPClient {
     ) async throws {
         do {
             try await self.downloadImpl(remotePath: remotePath, to: localURL, progress: progress)
-        } catch is CancellationError {
+        } catch let error as CancellationError {
             // 取消：删本地半成品（与失败一致），原样抛 CancellationError，
             // 让调用方（TransferQueue）能认出这是取消、不是失败。
             try? FileManager.default.removeItem(at: localURL)
             Self.removeEmptyParentDirIfNeeded(for: localURL)
-            throw
+            throw error
         } catch {
             // 失败时删除本地半成品文件（与 v1 相同）。
             try? FileManager.default.removeItem(at: localURL)
@@ -228,8 +228,8 @@ public final class SFTPClient {
     ) async throws {
         do {
             try await self.uploadImpl(localURL: localURL, to: remotePath, progress: progress)
-        } catch is CancellationError {
-            throw
+        } catch let error as CancellationError {
+            throw error
         } catch {
             throw Self.mapCitadelError(error, path: remotePath)
         }
