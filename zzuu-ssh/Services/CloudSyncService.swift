@@ -107,6 +107,7 @@ final class CloudSyncService {
     /// .allKeys 覆盖云端密文，会让那台设备永久解不开——pushNow 上传密文前
     /// 查这个集合，解不开就跳过这条密文记录的上传（只推服务器记录），
     /// 也不删云端那份密文。拉取时重新核对（解开了或云端已无密文就摘掉）。
+    private static let undecryptableSecretsKey = "zzuu-ssh.cloudSync.undecryptableSecrets"
 
     /// 同步密钥在 Keychain 里的位置（与 KeychainStore 同一个 service，
     /// account "sync-key"；KeychainStore.swift 不在本工人的可改范围，
@@ -589,7 +590,7 @@ final class CloudSyncService {
     /// CloudKit 里 recordID 在同一 zone 内唯一、不分类型——服务器记录与
     /// 密文记录若共用 server.id.uuidString 会撞 ID、互相覆盖，所以密文
     /// 记录名前加 "secret-" 前缀，解码时再剥掉。
-    private static func secretRecordID(for serverID: UUID) -> CKRecord.ID {
+    private nonisolated static func secretRecordID(for serverID: UUID) -> CKRecord.ID {
         CKRecord.ID(recordName: "secret-\(serverID.uuidString)")
     }
     /// 列表是个人量级（几十条），一页够用；queryCursor 非空说明超页，
@@ -639,9 +640,9 @@ final class CloudSyncService {
         recordType: String
     ) async throws -> [(CKRecord.ID, Result<CKRecord, Error>)] {
         var all: [(CKRecord.ID, Result<CKRecord, Error>)] = []
-        var cursor: CKQueryCursor? = nil
+        var cursor: CKQueryOperation.Cursor? = nil
         repeat {
-            let page: ([(CKRecord.ID, Result<CKRecord, Error>)], CKQueryCursor?)
+            let page: ([(CKRecord.ID, Result<CKRecord, Error>)], CKQueryOperation.Cursor?)
             if let cursor {
                 page = try await database.records(continuingMatchFrom: cursor)
             } else {
@@ -661,15 +662,15 @@ final class CloudSyncService {
         saving recordsToSave: [CKRecord],
         deleting recordIDsToDelete: [CKRecord.ID]
     ) async throws -> [CKRecord] {
-        // v3 CI 核对：modifyRecords(saving:deleting:savePolicy:) async 版
-        // 的返回值（此处按 (savedRecords, deletedRecordIDs) 元组写）；
-        // 若签名不同，改用 CKModifyRecordsOperation（回调版）等价实现。
-        let (saved, _) = try await privateDatabase().modifyRecords(
+        // modifyRecords(saving:deleting:savePolicy:) async 版返回按 recordID
+        // 分组的字典 [CKRecord.ID: Result<CKRecord, Error>]（v3 CI 已核实，
+        // 不是 (savedRecords, deletedRecordIDs) 元组）；只取成功保存的记录。
+        let results = try await privateDatabase().modifyRecords(
             saving: recordsToSave,
             deleting: recordIDsToDelete,
             savePolicy: .allKeys
         )
-        return saved
+        return results.values.compactMap { try? $0.get() }
     }
 
     // MARK: - Record 编解码（Server 全部字段，不含密码/私钥明文）
@@ -863,7 +864,7 @@ final class CloudSyncService {
                 return "iCloud 存储空间不足，同步失败；本地数据不受影响。"
             case .permissionFailure:
                 return "没有 iCloud 容器权限（免费 Apple ID 侧载可能开不通 CloudKit 容器），仅本地使用。"
-            case .serverRejected, .serviceUnavailable:
+            case .serviceUnavailable:
                 return "iCloud 容器未开通或服务不可用，仅本地使用。"
             case .unknownItem:
                 return "云端记录找不到了，稍后会重新同步。"

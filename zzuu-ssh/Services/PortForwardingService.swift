@@ -315,7 +315,7 @@ public final class PortForwardingService {
                 // 里跑（event loop 线程），与 channelRead 同线程，跨线程无锁
                 // 读写的竞态也消失。需 CI 编译验证（initialize 闭包捕获可变
                 // bridge 变量的 Sendable 标注）。
-                let channel = try await client.createDirectTCPIPChannel(using: .DirectTCPIP(
+                let channel = try await client.createDirectTCPIPChannel(using: .directTCPIP(SSHChannelType.DirectTCPIP(
                     targetHost: rule.remoteHost,
                     targetPort: rule.remotePort,
                     originatorAddress: try SocketAddress(ipAddress: "127.0.0.1", port: rule.localPort)

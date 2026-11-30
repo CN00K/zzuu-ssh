@@ -223,7 +223,7 @@ final class ServerStatusService {
     ].joined(separator: "; ")
 
     /// 按标记切段解析；任一段失败只让对应字段为 nil。
-    static func parse(output: String) -> ServerStatus {
+    nonisolated static func parse(output: String) -> ServerStatus {
         var cpu: Double?
         var memUsed: Double?
         var memTotal: Double?
@@ -257,7 +257,7 @@ final class ServerStatusService {
     }
 
     /// 按 `__ZZUU_XXX__` 标记切段：标记行本身不进内容。
-    private static func splitSections(_ output: String) -> [String: String] {
+    private nonisolated static func splitSections(_ output: String) -> [String: String] {
         var result: [String: String] = [:]
         var current: String?
         var buffer: [String] = []
@@ -285,7 +285,7 @@ final class ServerStatusService {
     /// 只看含 "cpu"（不区分大小写）的行：top 下面的进程列表里也可能
     /// 出现含 "id" 的进程名（如 sshd），不加这个限定会把 PID 当 idle 算错。
     /// 读不到 idle 一律返回 nil（显示“未知”），不猜 0。
-    private static func parseCPU(_ text: String) -> Double? {
+    private nonisolated static func parseCPU(_ text: String) -> Double? {
         for line in text.components(separatedBy: "\n") {
             guard line.lowercased().contains("cpu") else { continue }
             // procps 格式（有逗号）：“Cpu(s): 12.0 us, 3.0 sy, 80.0 id, …”——
@@ -317,7 +317,7 @@ final class ServerStatusService {
     /// `free -m` 的 `Mem:` 行：total used（单位 MB）。
     /// (第 8 轮 L-02) 非有限数（nan / inf）按“读不到”处理：Double("nan")
     /// 在 Swift 里是合法结果，不拦就会一路算出负数/NaN 的使用率。
-    private static func parseFree(_ text: String) -> (Double?, Double?) {
+    private nonisolated static func parseFree(_ text: String) -> (Double?, Double?) {
         for line in text.components(separatedBy: "\n") {
             let fields = line.split(separator: " ", omittingEmptySubsequences: true)
             guard fields.first == "Mem:", fields.count >= 3,
@@ -329,7 +329,7 @@ final class ServerStatusService {
     }
 
     /// /proc/meminfo：MemTotal / MemAvailable（kB）→ MB，已用 = 总量 - 可用。
-    private static func parseMeminfo(_ text: String) -> (Double?, Double?) {
+    private nonisolated static func parseMeminfo(_ text: String) -> (Double?, Double?) {
         var totalKB: Double?
         var availableKB: Double?
         for line in text.components(separatedBy: "\n") {
@@ -346,7 +346,7 @@ final class ServerStatusService {
 
     /// `df -k /` 的数据行：1K-blocks Used Use%（Use% 带 % 号）。
     /// 返回（已用 GB，总量 GB，使用率）。
-    private static func parseDF(_ text: String) -> (Double?, Double?, Double?) {
+    private nonisolated static func parseDF(_ text: String) -> (Double?, Double?, Double?) {
         for line in text.components(separatedBy: "\n") {
             let fields = line.split(separator: " ", omittingEmptySubsequences: true)
             // Filesystem 1K-blocks Used Available Use% Mounted on

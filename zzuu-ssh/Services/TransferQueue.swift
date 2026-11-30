@@ -253,7 +253,8 @@ final class TransferQueue {
         // Task.detached：传输本身在后台跑，不占主线程；
         // runTransfer 是 @MainActor 方法，await 时会切回主线程只做状态更新。
         let work = Task.detached { [weak self] in
-            await self?.runTransfer(id: task.id)
+            guard let self else { return }
+            await self.runTransfer(id: task.id)
         }
         runningTasks[task.id] = work
     }

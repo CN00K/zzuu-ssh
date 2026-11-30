@@ -319,20 +319,20 @@ final class IPApiGeoIPProvider: GeoIPProvider {
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 return .transientFailure
             }
-            let response: Response
+            let decoded: Response
             do {
-                response = try JSONDecoder().decode(Response.self, from: data)
+                decoded = try JSONDecoder().decode(Response.self, from: data)
             } catch {
                 return .transientFailure
             }
             // ip-api 自己报 fail（私有 IP、无数据等）才是“真没数据”。
-            guard response.status == "success" else { return .notFound }
+            guard decoded.status == "success" else { return .notFound }
             // 国家名优先用系统 Locale 的中文名；ip-api 给的是英文名，只作兜底。
-            let country = response.countryCode.flatMap(OfflineGeoIPProvider.countryName) ?? response.country
-            return .found(GeoIPResult(countryCode: response.countryCode,
+            let country = decoded.countryCode.flatMap(OfflineGeoIPProvider.countryName) ?? decoded.country
+            return .found(GeoIPResult(countryCode: decoded.countryCode,
                                country: country,
-                               region: response.regionName,
-                               city: response.city))
+                               region: decoded.regionName,
+                               city: decoded.city))
         } catch {
             return .transientFailure
         }

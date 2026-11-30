@@ -296,11 +296,10 @@ enum SSHConfigImporter {
     }
 
     /// `~/...` 展开成家目录绝对路径（只作显示用，不读文件）。
-    /// 注意：v3 CI 编译时核对 FileManager.default.homeDirectoryForCurrentUser
-    /// 在 iOS 沙箱里的返回值；展开失败时原样返回，不影响导入。
+    /// homeDirectoryForCurrentUser 在 iOS 上不可用（v3 CI 已核实），用 NSHomeDirectory()。
     private static func expandTilde(_ path: String) -> String {
         guard path.hasPrefix("~/") || path == "~" else { return path }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let home = NSHomeDirectory()
         if path == "~" { return home }
         return home + String(path.dropFirst(1))
     }
