@@ -721,7 +721,7 @@ public final class ISHRuntime: NSObject {
             self?.setPhase("error", error: ["code": "ish_reset_failed", "message": message])
             self?.log("reset：\(message)")
           }
-          finish(completion, error("ish_reset_failed", message))
+          finish(completion, self.error("ish_reset_failed", message))
           return
         }
       }
