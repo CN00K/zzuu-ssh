@@ -275,7 +275,7 @@ jobs:
             -Xlinker -force_load -Xlinker "$ISH_ARTIFACTS_DIR/lib/libish_aot.a" \
             -o /tmp/ish-link-check
           file /tmp/ish-link-check
-          xcrun lipo -verify_arch arm64 /tmp/ish-link-check
+          xcrun lipo /tmp/ish-link-check -verify_arch arm64
 
       - name: Resolve SwiftPM dependencies
         run: |
@@ -438,7 +438,7 @@ jobs:
           echo "AOT module symbols: $aot_count"
           [ "$aot_count" -eq 6 ] || { echo "AOT count $aot_count != 6"; exit 1; }
           echo "== arch =="
-          xcrun lipo -verify_arch arm64 "$app/zzuu-ssh"
+          xcrun lipo "$app/zzuu-ssh" -verify_arch arm64
           echo "== sizes =="
           du -sh "$app" zzuu-ssh-unsigned.ipa
           echo "VERIFY OK"
