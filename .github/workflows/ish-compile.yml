@@ -271,6 +271,7 @@ jobs:
             build/obj/*.o \
             -L "$ISH_ARTIFACTS_DIR/lib" \
             -lish_emu -lish -lfakefs -lsqlite3 -lz -lresolv \
+            -framework UIKit \
             -Xlinker -force_load -Xlinker "$ISH_ARTIFACTS_DIR/lib/libish_aot.a" \
             -o /tmp/ish-link-check
           file /tmp/ish-link-check
