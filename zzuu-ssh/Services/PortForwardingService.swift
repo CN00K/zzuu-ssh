@@ -319,7 +319,7 @@ public final class PortForwardingService {
                     targetHost: rule.remoteHost,
                     targetPort: rule.remotePort,
                     originatorAddress: try SocketAddress(ipAddress: "127.0.0.1", port: rule.localPort)
-                )) { channel in
+                ))) { channel in
                     // initialize：通道已装 DataToBufferCodec（Citadel 内部），
                     // handler 直接读写 ByteBuffer。
                     // 已核实（Citadel 0.12.1）：initialize 闭包是
