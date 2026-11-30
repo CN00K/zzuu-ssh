@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  zzuu-sshWidgets.entitlements — 小组件 extension 的 capabilities（v4 F13）：
+  只勾 App Groups（group.me.zzuu.zzuu-ssh），与主 App 的 entitlements
+  同一个 group；小组件只读共享缓存，不碰 iCloud。
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.me.zzuu.zzuu-ssh</string>
+	</array>
+</dict>
+</plist>

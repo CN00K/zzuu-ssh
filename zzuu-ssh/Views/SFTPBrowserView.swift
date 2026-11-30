@@ -1,0 +1,1251 @@
+//  zzuu-ssh — SFTP 文件浏览（v2：浏览是主体，传输是附带）
+//
+//  v1 行为全部保留：面包屑 + 目录进出 + 大小/时间列表是主体；
+//  上传/下载/改名/删除是附带操作；点不能预览的文件仍走下载后弹分享单。
+//  v2 新增：F3 传输队列（工具栏入口）、F2 内置文本编辑器、
+//  文件预览（先预览，不能预览的才下载/分享）、U15 类型图标 + 列表/网格切换、
+//  U16 排序筛选、U17 多选批量操作。
+//  注意：本机无 Swift 工具链，未编译过；API 拿不准处已留注释，v3 CI 编译时核对。
+
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - 排序 / 显示方式
+
+enum SFTPSortOption: String, CaseIterable {
+    case name = "名称"
+    case size = "大小"
+    case date = "时间"
+    case type = "类型"
+}
+
+enum SFTPDisplayMode {
+    case list
+    case grid
+}
+
+struct SFTPBrowserView: View {
+    let server: Server
+
+    /// 直传目标选择用：列出除当前服务器外的全部服务器。
+    @Environment(ServerStore.self) private var serverStore
+
+    @State private var sftp: SFTPClient?
+    @State private var currentPath: String = "/"
+    @State private var entries: [SFTPEntry] = []
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+
+    @State private var pendingHostKey: (fingerprint: String, keyString: String)?
+    @State private var pendingMismatch: (oldFingerprint: String, newFingerprint: String, newKeyString: String)?
+    @State private var showUploadImporter = false
+    @State private var shareItem: ShareItem?
+    @State private var renamingEntry: SFTPEntry?
+    @State private var renameText = ""
+    @State private var deletingEntry: SFTPEntry?
+    @State private var uploadError: String?
+
+    // MARK: v2 状态
+
+    /// 传输队列：本页持有唯一实例，队列页共用它；只放内存，不持久化。
+    @State private var transferQueue = TransferQueue()
+    @State private var showQueue = false
+    @State private var previewEntry: SFTPEntry?
+    @State private var editEntry: SFTPEntry?
+    @State private var searchText = ""
+    @State private var sortOption: SFTPSortOption = .name
+    @State private var displayMode: SFTPDisplayMode = .list
+    @State private var editMode: EditMode = .inactive
+    @State private var selection: Set<String> = []
+    @State private var showMoveSheet = false
+    @State private var showBatchDeleteConfirm = false
+
+    // MARK: v3 状态（U13 双窗格 / U14 拖拽 / 服务器间直传）
+
+    /// U13：当前窗格（远程/本地），顶部切换。
+    @State private var pane: SFTPPane = .remote
+    /// 服务器间直传服务（自带一条 TransferQueue，两段进度都在它的队列页看）。
+    @State private var serverTransfer = ServerTransferService()
+    /// 待直传的文件（长按/右键菜单里选的）。
+    @State private var transferEntry: SFTPEntry?
+    /// 直传的目标服务器 + 目标目录（目标选择表里填）。
+    @State private var transferTargetServer: Server?
+    @State private var transferTargetPath = "/"
+    @State private var showTransferTargetSheet = false
+    @State private var showTransferConfirm = false
+    @State private var showServerTransferQueue = false
+    @State private var transferError: String?
+
+    fileprivate static let byteFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        formatter.countStyle = .file
+        return formatter
+    }()
+
+    fileprivate static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    /// U16：先按搜索框过滤文件名，再按所选方式排序。
+    /// 默认“名称”：文件夹在前、文件在后，各按名字排（v1 行为）。
+    private var filteredSortedEntries: [SFTPEntry] {
+        let filtered: [SFTPEntry]
+        if searchText.isEmpty {
+            filtered = entries
+        } else {
+            filtered = entries.filter {
+                $0.name.localizedCaseInsensitiveContains(searchText)
+            }
+        }
+        switch sortOption {
+        case .name:
+            return filtered.sorted { a, b in
+                if a.isDirectory != b.isDirectory {
+                    return a.isDirectory
+                }
+                return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        case .size:
+            return filtered.sorted { a, b in
+                if a.isDirectory != b.isDirectory {
+                    return a.isDirectory
+                }
+                return (a.size ?? 0) > (b.size ?? 0)
+            }
+        case .date:
+            return filtered.sorted { a, b in
+                if a.isDirectory != b.isDirectory {
+                    return a.isDirectory
+                }
+                let ta = a.mtime ?? .distantPast
+                let tb = b.mtime ?? .distantPast
+                return ta > tb
+            }
+        case .type:
+            return filtered.sorted { a, b in
+                if a.isDirectory != b.isDirectory {
+                    return a.isDirectory
+                }
+                let ka = SFTPFileKind.of(entry: a)
+                let kb = SFTPFileKind.of(entry: b)
+                if ka.sortRank != kb.sortRank {
+                    return ka.sortRank < kb.sortRank
+                }
+                return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        }
+    }
+
+    /// 面包屑段：每段（显示名，完整路径）。
+    private var breadcrumbs: [(name: String, path: String)] {
+        var result: [(name: String, path: String)] = [("/", "/")]
+        let parts = currentPath.split(separator: "/").map(String.init)
+        var prefix = ""
+        for part in parts {
+            prefix += "/" + part
+            result.append((part, prefix))
+        }
+        return result
+    }
+
+    /// 当前目录下的子文件夹（移动目标选择用）。
+    private var subdirectories: [SFTPEntry] {
+        entries.filter { $0.isDirectory }
+    }
+
+    /// 选中的条目（按 path 对上 entries）。
+    private var selectedEntries: [SFTPEntry] {
+        entries.filter { selection.contains($0.path) }
+    }
+
+    private var isSelecting: Bool {
+        editMode == .active
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // U13：本地窗格时不显示远程面包屑（路径是本地的，不是一回事）。
+            if pane == .remote {
+                breadcrumbBar
+                Divider()
+            }
+            // U13 双窗格：远程内容（原来的列表/网格/批量栏）原样包进来，不改 v2 逻辑。
+            SFTPDualPaneView(pane: $pane, onUploadLocalFile: { url in
+                uploadLocalFile(url)
+            }) {
+            Group {
+                if isLoading {
+                    loadingState
+                } else if let errorMessage {
+                    errorState(message: errorMessage)
+                } else if filteredSortedEntries.isEmpty {
+                    // 搜不到时与空目录区分开：搜不到提示改关键词。
+                    if searchText.isEmpty {
+                        emptyState
+                    } else {
+                        noSearchResultState
+                    }
+                } else if displayMode == .list {
+                    entryList
+                } else {
+                    entryGrid
+                }
+            }
+            // U17：多选模式底部批量操作栏。
+            if isSelecting {
+                batchActionBar
+            }
+            } // SFTPDualPaneView 远程内容
+        }
+        .mistBackground()
+        .navigationTitle(server.displayTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $searchText, prompt: "搜索文件名")
+        // 上传完成（成功）后刷新目录：监听队列的已完成上传计数。
+        // 注意：不要在 .task 里给队列塞闭包——闭包捕获的是旧 View 值，里面的 sftp 是 nil。
+        .onChange(of: transferQueue.finishedUploadCount) { _, _ in
+            Task { await loadCurrentDirectory() }
+        }
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                queueButton
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Picker("排序", selection: $sortOption) {
+                        ForEach(SFTPSortOption.allCases, id: \.self) { option in
+                            Text(option.rawValue).tag(option)
+                        }
+                    }
+                    Picker("显示方式", selection: $displayMode) {
+                        Text("列表").tag(SFTPDisplayMode.list)
+                        Text("网格").tag(SFTPDisplayMode.grid)
+                    }
+                    Button(isSelecting ? "完成选择" : "选择") {
+                        withAnimation {
+                            editMode = isSelecting ? .inactive : .active
+                            if !isSelecting {
+                                selection.removeAll()
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button { showUploadImporter = true } label: {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .disabled(sftp == nil)
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    Task { await loadCurrentDirectory() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .disabled(sftp == nil)
+            }
+        }
+        .task {
+            await openAndLoad()
+        }
+        .onDisappear {
+            // 关闭页时关 SFTP 连接，并把队列的 client 引用清掉
+            // （队列里的进行中任务会因 client 为 nil 而失败，不会野指针）。
+            transferQueue.sftpClient = nil
+            sftp?.close()
+        }
+        .fileImporter(
+            isPresented: $showUploadImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                uploadFile(url)
+            case .failure(let error):
+                uploadError = error.localizedDescription
+            }
+        }
+        .sheet(isPresented: $showQueue) {
+            TransferQueueView(queue: transferQueue)
+        }
+        .sheet(isPresented: Binding(
+            get: { previewEntry != nil },
+            set: { if !$0 { previewEntry = nil } }
+        )) {
+            if let entry = previewEntry, let sftp {
+                FilePreviewView(
+                    sftp: sftp,
+                    entry: entry,
+                    onEdit: {
+                        // 预览页已 dismiss，这里再打开编辑器。
+                        editEntry = entry
+                    },
+                    onDownloadShare: {
+                        downloadAndShare(entry)
+                    }
+                )
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { editEntry != nil },
+            set: { if !$0 { editEntry = nil } }
+        )) {
+            if let entry = editEntry, let sftp {
+                SFTPTextEditorView(sftp: sftp, entry: entry) {
+                    Task { await loadCurrentDirectory() }
+                }
+            }
+        }
+        .sheet(isPresented: $showMoveSheet) {
+            moveTargetSheet
+        }
+        // v3：服务器间直传——目标选择表、直传队列页。
+        .sheet(isPresented: $showTransferTargetSheet) {
+            transferTargetSheet
+        }
+        .sheet(isPresented: $showServerTransferQueue) {
+            TransferQueueView(queue: serverTransfer.queue)
+        }
+        // 直传失败：服务里的 lastError 变了就弹（onChange 在下面挂）。
+        .onChange(of: serverTransfer.lastError) { _, newValue in
+            if let newValue {
+                transferError = newValue
+            }
+        }
+        .alert("确认直传", isPresented: $showTransferConfirm) {
+            Button("开始传输") {
+                startServerTransfer()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            if let entry = transferEntry, let target = transferTargetServer {
+                Text("把“\(entry.name)”（\(sizeText(for: entry))）从 \(server.displayTitle) 传到 \(target.displayTitle) 的 \(transferTargetPath)。手机当中转：先下载到临时文件再上传，传完自动清理。\(isLargeFile(entry) ? "\n文件较大（超过 10 MB），传输期间请保持本页打开。" : "")")
+            }
+        }
+        .alert("直传失败", isPresented: Binding(
+            get: { transferError != nil },
+            set: { if !$0 { transferError = nil } }
+        )) {
+            Button("好", role: .cancel) { transferError = nil }
+        } message: {
+            Text(transferError ?? "")
+        }
+        .alert("改名", isPresented: Binding(
+            get: { renamingEntry != nil },
+            set: { if !$0 { renamingEntry = nil } }
+        )) {
+            TextField("新名称", text: $renameText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("改名") {
+                if let entry = renamingEntry {
+                    renameEntry(entry, to: renameText)
+                }
+                renamingEntry = nil
+            }
+            Button("取消", role: .cancel) { renamingEntry = nil }
+        } message: {
+            if let entry = renamingEntry {
+                Text("把“\(entry.name)”改名。")
+            }
+        }
+        .alert("删除", isPresented: Binding(
+            get: { deletingEntry != nil },
+            set: { if !$0 { deletingEntry = nil } }
+        )) {
+            Button("删除", role: .destructive) {
+                if let entry = deletingEntry {
+                    deleteEntry(entry)
+                }
+                deletingEntry = nil
+            }
+            Button("取消", role: .cancel) { deletingEntry = nil }
+        } message: {
+            if let entry = deletingEntry {
+                Text("确定删除“\(entry.name)”吗？此操作不可恢复。")
+            }
+        }
+        .alert("批量删除", isPresented: $showBatchDeleteConfirm) {
+            Button("删除", role: .destructive) {
+                deleteSelectedEntries()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("确定删除选中的 \(selection.count) 项吗？此操作不可恢复。")
+        }
+        .alert("主机指纹确认", isPresented: Binding(
+            get: { pendingHostKey != nil },
+            set: { if !$0 { pendingHostKey = nil } }
+        )) {
+            Button("信任") {
+                if let pending = pendingHostKey {
+                    HostKeyStore.shared.save(
+                        key: pending.keyString,
+                        forHost: server.host,
+                        port: server.port
+                    )
+                    pendingHostKey = nil
+                    Task { await openAndLoad() }
+                }
+            }
+            Button("取消", role: .cancel) { pendingHostKey = nil }
+        } message: {
+            if let pending = pendingHostKey {
+                Text("首次连接该主机，请核对指纹：\n\(pending.fingerprint)")
+            }
+        }
+        .alert("主机密钥已变化", isPresented: Binding(
+            get: { pendingMismatch != nil },
+            set: { if !$0 { pendingMismatch = nil } }
+        )) {
+            Button("仍信任并更新") {
+                if let pending = pendingMismatch {
+                    // 用户已在弹窗里对照过旧/新指纹：一步把新 key 存下再重连。
+                    HostKeyStore.shared.save(
+                        key: pending.newKeyString,
+                        forHost: server.host,
+                        port: server.port
+                    )
+                    pendingMismatch = nil
+                    Task { await openAndLoad() }
+                }
+            }
+            Button("取消", role: .cancel) { pendingMismatch = nil }
+        } message: {
+            if let pending = pendingMismatch {
+                Text("主机密钥变了（可能是中间人，也可能是服务器重装）。\n旧指纹：\(pending.oldFingerprint)\n新指纹：\(pending.newFingerprint)")
+            }
+        }
+        .alert("上传失败", isPresented: Binding(
+            get: { uploadError != nil },
+            set: { if !$0 { uploadError = nil } }
+        )) {
+            Button("好", role: .cancel) { uploadError = nil }
+        } message: {
+            Text(uploadError ?? "")
+        }
+    }
+
+    // MARK: - 工具栏：传输队列入口
+
+    /// 队列入口：显示进行中的数量；有已知总进度时还显示百分比。
+    /// 注意：ToolbarItem 里直接用 .badge 修饰 Button 在 iOS 17 上表现不稳定，
+    /// 这里用 ZStack 自己画一个小红点数字，稳妥。
+    private var queueButton: some View {
+        Button { showQueue = true } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "arrow.up.arrow.down")
+                if transferQueue.activeCount > 0 {
+                    Text("\(transferQueue.activeCount)")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(4)
+                        .background(Color.mistDanger, in: Circle())
+                        .offset(x: 8, y: -8)
+                }
+            }
+        }
+        .disabled(sftp == nil)
+        .accessibilityLabel(
+            transferQueue.activeCount > 0
+                ? "传输队列，\(transferQueue.activeCount) 个进行中"
+                : "传输队列"
+        )
+    }
+
+    // MARK: - 面包屑
+
+    private var breadcrumbBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(Array(breadcrumbs.enumerated()), id: \.offset) { index, crumb in
+                    if index > 0 {
+                        Text("/")
+                            .foregroundStyle(.secondary)
+                    }
+                    Button(crumb.name) {
+                        navigate(to: crumb.path)
+                    }
+                    .foregroundStyle(index == breadcrumbs.count - 1 ? Color.primary : Color.mistAccent)
+                    .fontWeight(index == breadcrumbs.count - 1 ? .semibold : .regular)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .background(Color.white.opacity(0.04))
+    }
+
+    // MARK: - 三种状态
+
+    private var loadingState: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+            Text("正在加载…")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func errorState(message: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 36))
+                .foregroundStyle(Color.mistWarning)
+            Text("加载失败")
+                .font(.headline)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            Button("重试") {
+                Task { await loadCurrentDirectory() }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.mistAccent)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "folder")
+                .font(.system(size: 36))
+                .foregroundStyle(.secondary)
+            Text("文件夹为空")
+                .font(.headline)
+            Text("可以用右上角的上传按钮传文件进来")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var noSearchResultState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 36))
+                .foregroundStyle(.secondary)
+            Text("没有找到“\(searchText)”")
+                .font(.headline)
+            Text("换个关键词试试")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 列表 / 网格
+
+    private var entryList: some View {
+        // 注意：不用 List(selection:)——List 自带的点选和行的 onTapGesture 会双重切换，
+        // 多选只走 tapEntry 里的 selection 切换，行里画勾选圈。
+        List {
+            ForEach(filteredSortedEntries, id: \.path) { entry in
+                SFTPEntryRow(
+                    entry: entry,
+                    isSelected: selection.contains(entry.path),
+                    showSelection: isSelecting,
+                    onTap: { tapEntry(entry) }
+                )
+                    .listRowSeparator(.hidden)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button("改名") {
+                            renamingEntry = entry
+                            renameText = entry.name
+                        }
+                        Button("删除", role: .destructive) {
+                            deletingEntry = entry
+                        }
+                    }
+                    .contextMenu {
+                        Button("改名") {
+                            renamingEntry = entry
+                            renameText = entry.name
+                        }
+                        if !entry.isDirectory {
+                            Button("下载/分享") { downloadAndShare(entry) }
+                            // v3：远程 → 本地（走队列下载，完成后移到 Documents）。
+                            Button("下载到本地") { downloadToLocal(entry) }
+                            // v3：服务器间直传入口。
+                            Button("发送到另一台服务器") {
+                                transferEntry = entry
+                                transferTargetServer = nil
+                                transferTargetPath = "/"
+                                showTransferTargetSheet = true
+                            }
+                        }
+                        Button("删除", role: .destructive) {
+                            deletingEntry = entry
+                        }
+                    }
+                    // U14：把文件拖出到“文件”App（目录不拖）。
+                    .modifier(RemoteFileDragModifier(entry: entry, sftp: sftp))
+            }
+        }
+        .listStyle(.plain)
+        // U14：从“文件”App 把文件拖进来上传（不用走上传按钮选文件）。
+        .onDrop(of: [UTType.fileURL], isTargeted: nil, perform: handleDrop)
+        // 下拉刷新用系统默认行为。
+        .refreshable { await loadCurrentDirectory() }
+    }
+
+    /// U15 网格：LazyVGrid 懒加载，只渲染可见格子；大目录不一次全量进视图层级。
+    private var entryGrid: some View {
+        ScrollView {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 96), spacing: 12)],
+                spacing: 12
+            ) {
+                ForEach(filteredSortedEntries, id: \.path) { entry in
+                    SFTPGridCell(
+                        entry: entry,
+                        isSelected: selection.contains(entry.path),
+                        onTap: { tapEntry(entry) }
+                    )
+                    // v3：网格里也给直传/下载到本地入口 + 拖出（与列表一致）。
+                    .contextMenu {
+                        transferMenuItems(for: entry)
+                    }
+                    .modifier(RemoteFileDragModifier(entry: entry, sftp: sftp))
+                }
+            }
+            .padding(12)
+        }
+        // U14：网格里拖进来同样上传。
+        .onDrop(of: [UTType.fileURL], isTargeted: nil, perform: handleDrop)
+        .refreshable { await loadCurrentDirectory() }
+    }
+
+    // MARK: - U17 批量操作栏
+
+    private var batchActionBar: some View {
+        HStack(spacing: 0) {
+            batchBarButton(title: "下载", systemImage: "arrow.down.to.line") {
+                downloadSelectedEntries()
+            }
+            .disabled(selectedEntries.filter { !$0.isDirectory }.isEmpty)
+            Divider()
+            batchBarButton(title: "删除", systemImage: "trash") {
+                showBatchDeleteConfirm = true
+            }
+            .disabled(selection.isEmpty)
+            Divider()
+            batchBarButton(title: "移动", systemImage: "folder") {
+                showMoveSheet = true
+            }
+            .disabled(selection.isEmpty)
+            Divider()
+            batchBarButton(title: "取消", systemImage: "xmark") {
+                withAnimation {
+                    editMode = .inactive
+                    selection.removeAll()
+                }
+            }
+        }
+        .frame(height: 52)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) {
+            Divider()
+        }
+    }
+
+    private func batchBarButton(
+        title: String, systemImage: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: systemImage)
+                Text(title)
+                    .font(.caption)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .disabled(selection.isEmpty && title != "取消")
+    }
+
+    /// 移动目标选择：当前路径下的文件夹；点一个就把选中的全部 rename 过去。
+    /// 注意：移动用 rename 实现；目标目录只能选当前路径下的文件夹，
+    /// 不能跨到别的目录（跨目录移动以后再加）。
+    private var moveTargetSheet: some View {
+        NavigationStack {
+            List {
+                if subdirectories.isEmpty {
+                    Text("当前目录下没有文件夹，无法移动")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(subdirectories, id: \.path) { dir in
+                        Button {
+                            showMoveSheet = false
+                            moveSelectedEntries(to: dir.path)
+                        } label: {
+                            HStack {
+                                Image(systemName: "folder.fill")
+                                    .foregroundStyle(Color.mistAccent)
+                                Text(dir.name)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("移动到…")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("取消") { showMoveSheet = false }
+                }
+            }
+        }
+    }
+
+    // MARK: - 连接与加载
+
+    /// 出现时先 openSFTP（同样处理主机指纹确认），再 REALPATH 得家目录，最后拉列表。
+    private func openAndLoad() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            let client = try await SSHConnectionManager.shared.openSFTP(server: server)
+            sftp = client
+            transferQueue.sftpClient = client
+            // REALPATH 得起始目录（家目录）。
+            currentPath = try await client.canonicalPath(".")
+            await loadCurrentDirectory()
+        } catch let error as SSHConnectionError {
+            isLoading = false
+            switch error {
+            case .unknownHostKey(let fingerprint, let keyString):
+                pendingHostKey = (fingerprint, keyString)
+            case .hostKeyMismatch(let fingerprint, let keyString):
+                let oldFingerprint = HostKeyStore.shared.knownFingerprint(
+                    forHost: server.host, port: server.port) ?? "未知"
+                pendingMismatch = (oldFingerprint, fingerprint, keyString)
+            }
+        } catch {
+            isLoading = false
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// 拉当前目录列表。注意：约定接口 listDirectory 是一次性返回全量列表，
+    /// 视图侧是拿到后才渲染——大目录下这是已知行为，流式 entries 是以后的改进点。
+    private func loadCurrentDirectory() async {
+        guard let sftp else { return }
+        isLoading = true
+        errorMessage = nil
+        do {
+            entries = try await sftp.listDirectory(currentPath)
+            isLoading = false
+        } catch {
+            isLoading = false
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func navigate(to path: String) {
+        guard path != currentPath else { return }
+        currentPath = path
+        // 换目录时清掉多选，避免把别的目录的 path 带进批量操作。
+        selection.removeAll()
+        Task { await loadCurrentDirectory() }
+    }
+
+    // MARK: - 行操作
+
+    private func tapEntry(_ entry: SFTPEntry) {
+        // 多选模式下点行是勾选/取消勾选，不进目录、不预览。
+        if isSelecting {
+            if selection.contains(entry.path) {
+                selection.remove(entry.path)
+            } else {
+                selection.insert(entry.path)
+            }
+            return
+        }
+        if entry.isDirectory {
+            navigate(to: entry.path)
+        } else if SFTPFileKind.of(entry: entry).isPreviewable {
+            previewEntry = entry
+        } else {
+            // 不能预览的走原来的下载/分享流程（v1 行为保留）。
+            downloadAndShare(entry)
+        }
+    }
+
+    /// 点文件：下载到临时文件后弹分享（可存到“文件”）。
+    private func downloadAndShare(_ entry: SFTPEntry) {
+        guard let sftp else { return }
+        Task {
+            do {
+                let localURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(entry.name)
+                try await sftp.download(remotePath: entry.path, to: localURL)
+                shareItem = ShareItem(url: localURL)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// 上传：先把 fileImporter 给的 URL 拷到临时目录，再进传输队列。
+    /// 注意：fileImporter 的 URL 是 security-scoped 的，出了 uploadFile 这个函数
+    /// 作用域就不能再读了，所以必须先拷一份，队列里传的是临时目录的副本。
+    private func uploadFile(_ url: URL) {
+        guard sftp != nil else { return }
+        Task {
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessing { url.stopAccessingSecurityScopedResource() }
+            }
+            do {
+                let tempURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
+                // 拷文件放后台，不占主线程。
+                try await Task.detached(priority: .utility) {
+                    try FileManager.default.copyItem(at: url, to: tempURL)
+                }.value
+                transferQueue.enqueueUpload(
+                    localURL: tempURL,
+                    remotePath: joinPath(currentPath, url.lastPathComponent)
+                )
+                showQueue = true
+            } catch {
+                uploadError = error.localizedDescription
+            }
+        }
+    }
+
+    private func renameEntry(_ entry: SFTPEntry, to newName: String) {
+        guard let sftp else { return }
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != entry.name else { return }
+        Task {
+            do {
+                try await sftp.rename(from: entry.path, to: joinPath(currentPath, name))
+                await loadCurrentDirectory()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func deleteEntry(_ entry: SFTPEntry) {
+        guard let sftp else { return }
+        Task {
+            do {
+                try await sftp.delete(entry: entry)
+                await loadCurrentDirectory()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: - U17 批量操作
+
+    /// 批量下载：选中的文件（跳过文件夹）逐个进传输队列，完成后打开队列页。
+    private func downloadSelectedEntries() {
+        let files = selectedEntries.filter { !$0.isDirectory }
+        guard !files.isEmpty else { return }
+        for entry in files {
+            transferQueue.enqueueDownload(entry: entry)
+        }
+        editMode = .inactive
+        selection.removeAll()
+        showQueue = true
+    }
+
+    /// 批量删除：二次确认后逐个删，删完刷新一次；中途失败就停下并报错。
+    private func deleteSelectedEntries() {
+        guard let sftp else { return }
+        let targets = selectedEntries
+        guard !targets.isEmpty else { return }
+        editMode = .inactive
+        selection.removeAll()
+        Task {
+            do {
+                for entry in targets {
+                    try await sftp.delete(entry: entry)
+                }
+                await loadCurrentDirectory()
+            } catch {
+                errorMessage = error.localizedDescription
+                await loadCurrentDirectory()
+            }
+        }
+    }
+
+    /// 批量移动：逐个 rename 到目标目录，移完刷新一次；中途失败就停下并报错。
+    private func moveSelectedEntries(to targetDir: String) {
+        guard let sftp else { return }
+        let targets = selectedEntries
+        guard !targets.isEmpty else { return }
+        editMode = .inactive
+        selection.removeAll()
+        Task {
+            do {
+                for entry in targets {
+                    // 同名文件在目标目录已存在时 rename 会失败，整批停下并报错，
+                    // 不静默覆盖（覆盖是不可逆操作）。
+                    try await sftp.rename(from: entry.path, to: joinPath(targetDir, entry.name))
+                }
+                await loadCurrentDirectory()
+            } catch {
+                errorMessage = error.localizedDescription
+                await loadCurrentDirectory()
+            }
+        }
+    }
+
+    // MARK: - v3：服务器间直传
+
+    /// 直传目标选择表：挑一台别的服务器 + 填目标目录。
+    /// 注意：只列除当前服务器外的服务器；直传不支持目录（只传文件）。
+    private var transferTargetSheet: some View {
+        NavigationStack {
+            List {
+                Section("目标服务器") {
+                    let others = serverStore.servers.filter { $0.id != server.id }
+                    if others.isEmpty {
+                        Text("没有其他服务器可传")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(others) { target in
+                            Button {
+                                transferTargetServer = target
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(target.displayTitle)
+                                        Text(target.displayAddress)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if transferTargetServer?.id == target.id {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(Color.mistAccent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Section("目标目录") {
+                    TextField("目标目录，如 /home/user", text: $transferTargetPath)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                Section {
+                    Text("先从当前服务器下载到手机临时文件，再上传到目标服务器；传完自动清理临时文件。两段进度都在直传队列页看。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("发送到另一台服务器")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showTransferTargetSheet = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("下一步") {
+                        showTransferTargetSheet = false
+                        showTransferConfirm = true
+                    }
+                    .disabled(transferTargetServer == nil)
+                }
+            }
+        }
+    }
+
+    /// 网格用的直传/下载到本地菜单项（列表里是内联写的同一套，见 entryList）。
+    @ViewBuilder
+    private func transferMenuItems(for entry: SFTPEntry) -> some View {
+        if !entry.isDirectory {
+            Button("下载到本地") { downloadToLocal(entry) }
+            Button("发送到另一台服务器") {
+                transferEntry = entry
+                transferTargetServer = nil
+                transferTargetPath = "/"
+                showTransferTargetSheet = true
+            }
+        }
+    }
+
+    /// 确认框里“开始传输”调这里：目标目录为空时按 "/" 算。
+    private func startServerTransfer() {
+        guard let entry = transferEntry,
+              let target = transferTargetServer,
+              let sftp else { return }
+        let targetPath = transferTargetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        serverTransfer.lastError = nil
+        serverTransfer.startTransfer(
+            entry: entry,
+            sourceClient: sftp,
+            targetServer: target,
+            targetPath: targetPath.isEmpty ? "/" : targetPath
+        )
+        // 直传开始后自动打开它的队列页看进度。
+        showServerTransferQueue = true
+    }
+
+    private func sizeText(for entry: SFTPEntry) -> String {
+        guard let size = entry.size else { return "大小未知" }
+        return Self.byteFormatter.string(fromByteCount: Int64(size))
+    }
+
+    private func isLargeFile(_ entry: SFTPEntry) -> Bool {
+        guard let size = entry.size else { return false }
+        return Int64(size) >= ServerTransferService.largeFileThreshold
+    }
+
+    // MARK: - v3 U13：本地/远程之间传文件
+
+    /// 本地 → 远程：本地窗格的文件直接进传输队列，上传到当前远程目录。
+    /// 本地文件在 Documents 里长期存在，队列稍后读它没问题（不像临时文件）。
+    private func uploadLocalFile(_ url: URL) {
+        guard sftp != nil else { return }
+        transferQueue.enqueueUpload(
+            localURL: url,
+            remotePath: joinPath(currentPath, url.lastPathComponent)
+        )
+        showQueue = true
+    }
+
+    /// 远程 → 本地：走传输队列下载（进度在队列页看），完成后把临时文件
+    /// 移到 Documents（本地窗格可见）。同名不覆盖，加 -1、-2 后缀。
+    private func downloadToLocal(_ entry: SFTPEntry) {
+        let taskID = transferQueue.enqueueDownload(entry: entry)
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(entry.name)
+        showQueue = true
+        Task {
+            // 轮询队列：下载完成后再移文件（每 0.5 秒看一次，不占主线程）。
+            while true {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                let status = await MainActor.run {
+                    transferQueue.tasks.first(where: { $0.id == taskID })?.status
+                }
+                switch status {
+                case .done:
+                    await moveDownloadToDocuments(tempURL: tempURL, fileName: entry.name)
+                    return
+                case .failed, .cancelled, nil:
+                    return
+                default:
+                    continue
+                }
+            }
+        }
+    }
+
+    private func moveDownloadToDocuments(tempURL: URL, fileName: String) async {
+        await Task.detached(priority: .utility) {
+            let docs = FileManager.default.urls(
+                for: .documentDirectory, in: .userDomainMask
+            ).first ?? FileManager.default.temporaryDirectory
+            var dest = docs.appendingPathComponent(fileName)
+            if FileManager.default.fileExists(atPath: dest.path) {
+                let base = dest.deletingPathExtension().lastPathComponent
+                let ext = dest.pathExtension
+                var index = 1
+                while FileManager.default.fileExists(atPath: dest.path) {
+                    let name = ext.isEmpty ? "\(base)-\(index)" : "\(base)-\(index).\(ext)"
+                    dest = docs.appendingPathComponent(name)
+                    index += 1
+                }
+            }
+            try? FileManager.default.moveItem(at: tempURL, to: dest)
+        }.value
+    }
+
+    // MARK: - v3 U14：从“文件”App 拖进来上传
+
+    /// 拖入处理：只认文件 URL；每个文件复用 uploadFile（先拷临时目录再进队列）。
+    /// 注意：loadItem 的回调不在主线程，先切回主线程再调 uploadFile。
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        guard sftp != nil else { return false }
+        var handled = false
+        for provider in providers {
+            guard provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) else {
+                continue
+            }
+            handled = true
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                guard let url = item as? URL else { return }
+                Task { @MainActor in
+                    self.uploadFile(url)
+                }
+            }
+        }
+        return handled
+    }
+
+    private func joinPath(_ base: String, _ name: String) -> String {
+        base == "/" ? "/" + name : base + "/" + name
+    }
+}
+
+// MARK: - SFTP 行（U15 类型图标）
+
+private struct SFTPEntryRow: View {
+    let entry: SFTPEntry
+    let isSelected: Bool
+    let showSelection: Bool
+    let onTap: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if showSelection {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(isSelected ? Color.mistAccent : Color.secondary)
+            }
+            Image(systemName: SFTPFileKind.of(entry: entry).systemImage)
+                .foregroundStyle(entry.isDirectory ? Color.mistAccent : Color.secondary)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.name)
+                    .font(.body)
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    if !entry.isDirectory, let size = entry.size {
+                        Text(SFTPBrowserView.byteFormatter.string(fromByteCount: Int64(size)))
+                    }
+                    if let mtime = entry.mtime {
+                        Text(SFTPBrowserView.dateFormatter.string(from: mtime))
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if entry.isDirectory {
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
+    }
+}
+
+// MARK: - SFTP 网格格子（U15）
+
+private struct SFTPGridCell: View {
+    let entry: SFTPEntry
+    let isSelected: Bool
+    let onTap: () -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: SFTPFileKind.of(entry: entry).systemImage)
+                    .font(.system(size: 32))
+                    .foregroundStyle(entry.isDirectory ? Color.mistAccent : Color.secondary)
+                    .frame(height: 44)
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Color.mistAccent)
+                        .background(Color.white, in: Circle())
+                }
+            }
+            Text(entry.name)
+                .font(.caption)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+            if !entry.isDirectory, let size = entry.size {
+                Text(SFTPBrowserView.byteFormatter.string(fromByteCount: Int64(size)))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .mistGlassCard()
+        .opacity(isSelected ? 0.85 : 1)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
+    }
+}
+
+// MARK: - 分享
+
+private struct ShareItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct ActivityView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - v3 U14：把远程文件拖出去（.onDrag）
+
+/// 只有文件可拖出（目录不拖）。拖出时才下载：用 registerFileRepresentation
+/// 的异步回调现下到临时文件再交给系统，拖拽开始时不阻塞。
+/// 注意：大文件拖出时下载要时间，“文件”App 那边可能等不及而失败，
+/// 这是已知限制（v3 CI/真机核对）；拖出前也可先点“下载到本地”再拖本地文件。
+private struct RemoteFileDragModifier: ViewModifier {
+    let entry: SFTPEntry
+    let sftp: SFTPClient?
+
+    func body(content: Content) -> some View {
+        if entry.isDirectory {
+            content
+        } else {
+            content.onDrag {
+                let provider = NSItemProvider()
+                provider.suggestedName = entry.name
+                let ext = (entry.name as NSString).pathExtension
+                let typeID = UTType(filenameExtension: ext)?.identifier
+                    ?? UTType.data.identifier
+                provider.registerFileRepresentation(
+                    forTypeIdentifier: typeID,
+                    visibility: .all
+                ) { completion in
+                    let progress = Progress(totalUnitCount: 1)
+                    Task {
+                        guard let sftp else {
+                            completion(nil, NSError(
+                                domain: "me.zzuu.zzuu-ssh",
+                                code: -1,
+                                userInfo: [NSLocalizedDescriptionKey: "SFTP 未连接"]
+                            ))
+                            return
+                        }
+                        do {
+                            let tempURL = FileManager.default.temporaryDirectory
+                                .appendingPathComponent(entry.name)
+                            try await sftp.download(remotePath: entry.path, to: tempURL)
+                            progress.completedUnitCount = 1
+                            completion(tempURL, nil)
+                        } catch {
+                            completion(nil, error as NSError)
+                        }
+                    }
+                    return progress
+                }
+                return provider
+            }
+        }
+    }
+}

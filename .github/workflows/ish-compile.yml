@@ -1,0 +1,436 @@
+# zzuu-ssh iOS build — first full-app build (v3 build prep)
+#
+# Builds the whole App on a macOS runner and packages an UNSIGNED IPA for
+# sideloading with a free Apple ID (AltStore / ESign). No signing materials
+# are needed or used anywhere in this file, and no token or secret is
+# referenced: every download is a public URL (SPM packages, Alpine
+# minirootfs, the recorded AOT set) verified by a pinned SHA256 where one
+# exists.
+#
+# Chain (in order — each step depends on the one before it):
+#   1. build-ish.sh   -> libish.a / libish_emu.a / libfakefs.a + VDSO +
+#      headers into zzuu-ssh/IShArtifacts/ (also fetches the iSH source
+#      tree that prepare-rootfs.sh needs; run it FIRST).
+#   2. build-aot.sh   -> libish_aot.a (download mode, SHA256-pinned).
+#   3. prepare-rootfs.sh -> alpine-rootfs.zip + rootfs-manifest.json into
+#      zzuu-ssh/IShArtifacts/ (the App's launch-time rootfs asset).
+#   4. Typecheck + compile + link-check of the iSH module (same checks
+#      the old ish-compile workflow ran; kept as a fast failure point
+#      with a small log before the full xcodebuild runs).
+#   5. xcodebuild on the App target (iphoneos, arm64, Release,
+#      CODE_SIGNING_ALLOWED=NO) — no scheme exists in the repo yet, so
+#      the target is named directly with -target zzuu-ssh.
+#   6. Package zzuu-ssh.app as Payload/zzuu-ssh.ipa (ditto + zip -y,
+#      the same unsigned-packaging shape dsh-go's codemagic.yaml uses)
+#      and verify the packaged app (Info.plist keys, rootfs + GeoIP DB
+#      in the bundle, 6 AOT module symbols, arm64).
+#
+# What this proves:
+#   - The iSH static libs, the AOT set and the rootfs all stage where
+#     the pbxproj expects them (zzuu-ssh/IShArtifacts/).
+#   - The App target compiles and links (Swift + ObjC + Citadel/SPM +
+#     the iSH libs with -force_load on libish_aot.a).
+#   - The unsigned IPA contains the runtime assets the App needs at
+#     first launch (alpine-rootfs.zip, dbip-country-lite.csv).
+#
+# What it does NOT prove:
+#   - Anything on a real device (boot, bash, PTY, Face ID prompt, the
+#     ip-api.com ATS exception actually allowing the HTTP lookup) —
+#     that is the device checklist in ish/README.md, after sideload.
+#   - That the IPA installs: an unsigned IPA still needs the user's
+#     own free Apple ID signature at sideload time (AltStore/ESign).
+#
+# Reading a failure:
+#   - Every step tees its log to build-logs/NN-*.log; the logs are
+#     uploaded as an artifact even when the run fails, so download
+#     them and read the failing step's file first (the Actions log
+#     only shows the tail).
+#   - "Build the iSH static libraries" fails -> read
+#     build-logs/06-build-ish.log (meson/ninja/VDSO link).
+#   - "Prepare the rootfs" fails -> read build-logs/07-prepare-rootfs.log
+#     (fakefsify build, package install, zip). First run is the slow
+#     one: it downloads the Alpine tarball, builds fakefsify natively
+#     and installs ~25 packages; later runs hit the manifest skip guard
+#     or the actions/cache below and finish in seconds.
+#   - "Resolve SwiftPM dependencies" fails -> SPM graph problem
+#     (network, a moved repo, a version that no longer resolves).
+#     Read build-logs/12-spm-resolve.log and the printed Package.resolved
+#     table; the Citadel migration is what this step is guarding.
+#   - "Build the App target" fails -> read build-logs/13-xcodebuild.log
+#     from the top of the FIRST error, not the tail: one missing file
+#     in the pbxproj (a Swift file with no PBXBuildFile entry) produces
+#     a wall of follow-on errors. `xcodebuild -list -project` in the
+#     toolchain step shows whether the project itself loads.
+#
+# Runner/Xcode copied from dsh-go's verified .github/workflows/ios-compile.yml:
+# macos-26, DEVELOPER_DIR Xcode 26.6.
+name: zzuu-ssh iOS build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ish/**'
+      - 'zzuu-ssh/**'
+      - 'zzuu-ssh.xcodeproj/**'
+      - '.github/workflows/ish-compile.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zzuu-ssh-ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      # Where the three iSH scripts stage their output. MUST match the
+      # pbxproj: HEADER_SEARCH_PATHS / LIBRARY_SEARCH_PATHS /
+      # OTHER_LDFLAGS (-force_load) all point at
+      # $(SRCROOT)/zzuu-ssh/IShArtifacts, and RootfsManager looks the
+      # zip up in the bundle, not in ish/. (The old workflow staged
+      # into ish/IShArtifacts, which matched nothing.)
+      ISH_ARTIFACTS_DIR: ${{ github.workspace }}/zzuu-ssh/IShArtifacts
+      # The App target is iOS 17.0 (see the pbxproj, both project and
+      # target configs); the swiftc/clang checks below target the same.
+      IOS_DEPLOYMENT_TARGET: "17.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Show the toolchain
+        run: |
+          set -euo pipefail
+          mkdir -p build-logs
+          sw_vers
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphone
+          # Fails fast here (with a short log) if project.pbxproj does
+          # not load, instead of halfway through the xcodebuild step.
+          xcodebuild -list -project zzuu-ssh.xcodeproj
+
+      - name: Restore the iSH build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            third_party/ish-src
+            third_party/ish/.cache
+            zzuu-ssh/IShArtifacts
+          # v2: the artifact dir moved from ish/IShArtifacts to
+          # zzuu-ssh/IShArtifacts (see ISH_ARTIFACTS_DIR above), so
+          # the v1 cache entries stage files at a path nothing reads
+          # any more. Bump the prefix instead of reusing them.
+          # The key hashes ish/third_party/ish/**, which covers
+          # rootfs-packages.txt too — editing the package list changes
+          # the key, so a stale cached rootfs is never reused.
+          key: ${{ runner.os }}-ish-v2-${{ hashFiles('ish/third_party/ish/**') }}
+
+      - name: Install the iSH build tools
+        run: |
+          # Same versions dsh-go's ios-compile.yml pins: meson/ninja from
+          # pip (reproducible), llvm/lld from brew (VDSO cross link).
+          # libarchive is listed explicitly even though build-ish.sh
+          # installs it itself when missing: prepare-rootfs.sh needs it
+          # too (fakefsify links the system libarchive), and spelling
+          # it out here means the rootfs step never has to brew-install
+          # mid-run. build-ish.sh also installs any of these it still
+          # finds missing (it checks brew, not PATH, so it may
+          # brew-install meson/ninja even though pip already provides
+          # them) — harmless duplication, the pip versions win on PATH.
+          brew install llvm lld libarchive
+          python3 -m venv "$RUNNER_TEMP/ish-tools"
+          "$RUNNER_TEMP/ish-tools/bin/pip" install meson==1.7.2 ninja==1.11.1.4
+          echo "$RUNNER_TEMP/ish-tools/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          PATH="$(brew --prefix lld)/bin:$PATH" ld.lld --version
+
+      - name: Build the iSH static libraries
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          bash ish/third_party/ish/build-ish.sh 2>&1 | tee build-logs/06-build-ish.log
+
+      - name: Stage the AOT library
+        run: |
+          set -euo pipefail
+          bash ish/third_party/ish/build-aot.sh 2>&1 | tee build-logs/08-build-aot.log
+
+      - name: Prepare the rootfs
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          # MUST run after build-ish.sh: prepare-rootfs.sh builds
+          # fakefsify from the iSH source tree (third_party/ish-src)
+          # that build-ish.sh downloads, and refuses to run without it.
+          # No flags: the script is idempotent — when
+          # rootfs-manifest.json already records the same Alpine
+          # tarball SHA256 + iSH commit + package-list SHA256 and the
+          # zip exists, it skips the rebuild (use --force locally to
+          # rebuild anyway; CI never passes --force, the cache key
+          # above is what invalidates it). Duration is unmeasured:
+          # first run downloads the Alpine 3.21.0 minirootfs (~3.8 MB),
+          # builds fakefsify natively, installs the ~25 packages from
+          # rootfs-packages.txt (network apk downloads), pre-compiles
+          # the guest Python bytecode and zips ~167 MB deterministically.
+          # Expect the first run to be the slow one; the 60 min timeout
+          # is provisional — measure it and tighten after the first run.
+          bash ish/third_party/ish/prepare-rootfs.sh 2>&1 | tee build-logs/07-prepare-rootfs.log
+          test -s "$ISH_ARTIFACTS_DIR/alpine-rootfs.zip"
+          test -f "$ISH_ARTIFACTS_DIR/rootfs-manifest.json"
+          python3 -c "import json; m=json.load(open('$ISH_ARTIFACTS_DIR/rootfs-manifest.json')); print('rootfs zip SHA256:', m['rootfs_zip_sha256'], '| bytes:', m['rootfs_zip_bytes'])"
+
+      - name: Verify the staged artifacts
+        run: |
+          set -euo pipefail
+          ls -lh "$ISH_ARTIFACTS_DIR/lib/"
+          for f in libish.a libish_emu.a libfakefs.a libish_aot.a; do
+            test -f "$ISH_ARTIFACTS_DIR/lib/$f" || { echo "missing $f"; exit 1; }
+          done
+          test -f "$ISH_ARTIFACTS_DIR/include/ish/cpu-offsets.h"
+          file "$ISH_ARTIFACTS_DIR/vdso/arm64/libvdso.so.elf" | grep -q ELF
+          # build-aot.sh already verifies the download SHA256; print it here
+          # so the run log shows exactly which image set was staged.
+          python3 - "$ISH_ARTIFACTS_DIR/aot-manifest.json" <<'PY'
+          import json, sys
+          staged = json.load(open(sys.argv[1]))
+          print("aot mode:", staged.get("mode"), "| images:", len(staged.get("images", [])))
+          print("aot sha256:", staged.get("libish_aot_a", {}).get("sha256"))
+          PY
+          # Rootfs: the zip must contain the fakefs markers the App
+          # checks at launch (same check prepare-rootfs.sh runs
+          # itself; re-asserted here so the log shows it even when
+          # the script skipped the rebuild via its manifest guard).
+          python3 - "$ISH_ARTIFACTS_DIR/alpine-rootfs.zip" <<'PY'
+          import sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          names = z.namelist()
+          print("rootfs zip entries:", len(names))
+          missing = [n for n in ("alpine-rootfs/meta.db", "alpine-rootfs/data/bin/sh") if n not in names]
+          if missing:
+              print("MISSING in rootfs zip:", ", ".join(missing)); sys.exit(1)
+          print("rootfs zip OK")
+          PY
+
+      - name: Typecheck the Swift sources
+        run: |
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun swiftc -swift-version 5 -typecheck \
+            -target arm64-apple-ios17.0 -sdk "$SDK" \
+            -import-objc-header ish/ISHBridgingHeader.h \
+            -I ish/Sources \
+            -I "$ISH_ARTIFACTS_DIR/include" \
+            -I "$ISH_ARTIFACTS_DIR/include/ish" \
+            -Xcc -DGUEST_ARM64=1 -Xcc -DISH_INTERNAL=1 \
+            ish/Sources/ISHRuntime.swift ish/Sources/RootfsManager.swift ish/Sources/ISHSession.swift
+
+      - name: Compile the ObjC sources
+        run: |
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p build/obj
+          for src in ish/Sources/*.m; do
+            echo "clang -c $src"
+            xcrun --sdk iphoneos clang -arch arm64 \
+              -miphoneos-version-min="$IOS_DEPLOYMENT_TARGET" -isysroot "$SDK" \
+              -I ish/Sources \
+              -I "$ISH_ARTIFACTS_DIR/include" \
+              -I "$ISH_ARTIFACTS_DIR/include/ish" \
+              -DGUEST_ARM64=1 -DISH_INTERNAL=1 -fobjc-arc -c "$src" \
+              -o "build/obj/$(basename "${src%.m}").o"
+          done
+          ls -lh build/obj/
+
+      - name: Link check (link-only; the binary is never run)
+        run: |
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          # A minimal entry point that touches the module's public API, so
+          # the link actually resolves Swift -> ObjC symbols instead of
+          # linking dead objects.
+          cat > "$RUNNER_TEMP/ish-link-main.swift" <<'EOF'
+          import Foundation
+          let runtime = ISHRuntime.shared
+          print("ish link check: phase =", runtime.status["phase"] ?? "?")
+          let session = ISHSession()
+          print("ish link check: session id =", session.id)
+          EOF
+          xcrun swiftc -swift-version 5 \
+            -target arm64-apple-ios17.0 -sdk "$SDK" \
+            -import-objc-header ish/ISHBridgingHeader.h \
+            -I ish/Sources \
+            -I "$ISH_ARTIFACTS_DIR/include" \
+            -I "$ISH_ARTIFACTS_DIR/include/ish" \
+            -Xcc -DGUEST_ARM64=1 -Xcc -DISH_INTERNAL=1 \
+            ish/Sources/ISHRuntime.swift ish/Sources/RootfsManager.swift ish/Sources/ISHSession.swift \
+            "$RUNNER_TEMP/ish-link-main.swift" \
+            build/obj/*.o \
+            -L "$ISH_ARTIFACTS_DIR/lib" \
+            -lish_emu -lish -lfakefs -lsqlite3 -lz -lresolv \
+            -Xlinker -force_load -Xlinker "$ISH_ARTIFACTS_DIR/lib/libish_aot.a" \
+            -o /tmp/ish-link-check
+          file /tmp/ish-link-check
+          xcrun lipo -verify_arch arm64 /tmp/ish-link-check
+
+      - name: Resolve SwiftPM dependencies
+        run: |
+          set -euo pipefail
+          # Separate step so an SPM graph failure (network, a moved
+          # repo, an unresolvable version) reads as an SPM failure,
+          # not as a compile failure. No scheme exists in the repo
+          # yet; resolving at project level covers the App target.
+          # This is also the step that proves the Citadel migration
+          # (report item P-3): after the coordinator swaps
+          # apple/swift-nio-ssh for orlandos-nl/Citadel exact 0.12.1
+          # and raises swift-crypto to >= 3.12.3, the printed table
+          # must show Citadel 0.12.1 and the fork's swift-nio-ssh
+          # (Wellz26, via Citadel) — not Apple's.
+          xcodebuild -resolvePackageDependencies \
+            -project zzuu-ssh.xcodeproj 2>&1 | tee build-logs/12-spm-resolve.log
+          # Print the resolved graph for the log. Package.resolved is
+          # generated here (project.xcworkspace/xcshareddata/swiftpm/);
+          # it is CI workspace state, not committed by this run — the
+          # coordinator should commit it after the first green run so
+          # later builds pin the same versions.
+          python3 - <<'PY' 2>&1 | tee build-logs/12-spm-resolved.log
+          import glob, json
+          paths = glob.glob("zzuu-ssh.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")
+          if not paths:
+              print("NOTE: no Package.resolved written (nothing to resolve or resolution wrote elsewhere)")
+          else:
+              pins = json.load(open(paths[0]))["pins"]
+              for p in sorted(pins, key=lambda p: p["identity"]):
+                  state = p["state"]
+                  ver = state.get("version") or state.get("branch") or state.get("revision", "?")[:12]
+                  print(f"{p['identity']:20s} {ver:12s} {p['location']}")
+          PY
+
+      - name: Restore binary assets
+        run: |
+          set -euo pipefail
+          # The GitHub App push route only carries UTF-8 text, so
+          # binary assets are stored base64-encoded (*.b64) and
+          # restored here before the build: the 18 AppIcon PNGs and
+          # the gzipped offline GeoIP database.
+          find . -name '*.b64' -print0 | while IFS= read -r -d '' f; do
+            base64 -d < "$f" > "${f%.b64}"
+          done
+
+      - name: Expand the offline GeoIP database
+        run: |
+          set -euo pipefail
+          # The 32 MB db-ip country-lite CSV cannot be pushed through
+          # the GitHub App route (binary + request-body size limit),
+          # so the build downloads the 2026-11 release (4.6 MB gz)
+          # from db-ip and expands it; the bundle needs the plain
+          # .csv (GeoIPService reads it from Bundle.main, and the
+          # pbxproj reference stays .csv).
+          curl -fL -o zzuu-ssh/Resources/dbip-country-lite.csv.gz \
+            https://download.db-ip.com/free/dbip-country-lite-2026-11.csv.gz
+          gunzip -kf zzuu-ssh/Resources/dbip-country-lite.csv.gz
+          test -f zzuu-ssh/Resources/dbip-country-lite.csv
+
+      - name: Build the App target
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          # No -scheme: the repo has no shared scheme yet (no
+          # zzuu-ssh.xcodeproj/xcshareddata/), so the target is named
+          # directly. -destination generic/platform=iOS + arm64 device
+          # build only (the iSH module does not support the simulator).
+          # CODE_SIGNING_ALLOWED=NO is the whole signing story: the
+          # pbxproj says CODE_SIGN_STYLE = Automatic, but with signing
+          # disallowed xcodebuild produces an unsigned .app, which the
+          # next step packs into the unsigned IPA. No Development Team,
+          # no certificate, no provisioning profile is needed or used.
+          # On failure read build-logs/13-xcodebuild.log from the FIRST
+          # error: a missing file in the pbxproj (report items P-1/P-4)
+          # fails here with "no such file" / "cannot find in scope"
+          # before anything else. The 24 Swift files + the GeoIP CSV
+          # the audit found missing must be added to the project first
+          # (coordinator), or this step is expected to go red.
+          xcodebuild -project zzuu-ssh.xcodeproj \
+            -target zzuu-ssh \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
+            2>&1 | tee build-logs/13-xcodebuild.log
+          mkdir -p build/iphoneos
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/zzuu-ssh.app build/iphoneos/zzuu-ssh.app
+          test -d build/iphoneos/zzuu-ssh.app
+          du -sh build/iphoneos/zzuu-ssh.app
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          # Same shape dsh-go's codemagic.yaml uses: ditto preserves
+          # the framework symlinks (needed for re-signing at sideload
+          # time); zip -y stores symlinks as links, -X strips extra
+          # fields. The IPA is unsigned — AltStore/ESign sign it with
+          # the user's own free Apple ID on install.
+          rm -rf Payload zzuu-ssh-unsigned.ipa
+          mkdir -p Payload
+          ditto build/iphoneos/zzuu-ssh.app Payload/zzuu-ssh.app
+          find Payload -name .DS_Store -delete || true
+          zip -r -y -X zzuu-ssh-unsigned.ipa Payload 2>&1 | tee build-logs/14-package-ipa.log
+          ls -lh zzuu-ssh-unsigned.ipa
+          shasum -a 256 zzuu-ssh-unsigned.ipa
+          # NB: `unzip -l | head` exits 141 (SIGPIPE) under `pipefail`
+          # when head closes early, which would fail the step after a
+          # good IPA — hence `|| true`.
+          unzip -l zzuu-ssh-unsigned.ipa | head -n 20 || true
+
+      - name: Verify packaged app
+        run: |
+          set -euo pipefail
+          app=build/iphoneos/zzuu-ssh.app
+          echo "== Info.plist keys (the ones the build must not lose) =="
+          python3 - "$app/Info.plist" <<'PY'
+          import plistlib, sys
+          p = plistlib.load(open(sys.argv[1], "rb"))
+          # Carried over from INFOPLIST_KEY_: 120 Hz + orientations.
+          assert p.get("CADisableMinimumFrameDurationOnPhone") is True, "CADisableMinimumFrameDurationOnPhone missing/false"
+          ori = p.get("UISupportedInterfaceOrientations~iphone", [])
+          assert set(ori) == {"UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"}, f"orientations wrong: {ori}"
+          # New: Face ID usage description, exact wording from the spec.
+          assert p.get("NSFaceIDUsageDescription") == "用于解锁 zzuu-ssh，保护你的服务器列表与密钥。", f"NSFaceIDUsageDescription wrong: {p.get('NSFaceIDUsageDescription')!r}"
+          # New: ATS exception, scoped to ip-api.com only.
+          ats = p.get("NSAppTransportSecurity", {})
+          assert ats.get("NSAllowsArbitraryLoads") is not True, "NSAllowsArbitraryLoads must not be set"
+          exc = ats.get("NSExceptionDomains", {}).get("ip-api.com", {})
+          assert exc.get("NSExceptionAllowsInsecureHTTPLoads") is True, f"ip-api.com ATS exception missing: {ats!r}"
+          print("Info.plist OK: 120Hz + orientations + FaceID text + ip-api.com ATS exception, no arbitrary loads")
+          PY
+          echo "== runtime assets in the bundle =="
+          test -f "$app/alpine-rootfs.zip" || { echo "MISSING in bundle: alpine-rootfs.zip (first launch cannot install the rootfs)"; exit 1; }
+          test -f "$app/dbip-country-lite.csv" || { echo "MISSING in bundle: dbip-country-lite.csv (offline GeoIP lookup will fail at runtime; coordinator report item P-4)"; exit 1; }
+          echo "bundle assets OK"
+          echo "== AOT images linked into the binary (expect 6) =="
+          aot_count="$(nm -gU "$app/zzuu-ssh" | grep -c '_ish_aot_module_' || true)"
+          echo "AOT module symbols: $aot_count"
+          [ "$aot_count" -eq 6 ] || { echo "AOT count $aot_count != 6"; exit 1; }
+          echo "== arch =="
+          xcrun lipo -verify_arch arm64 "$app/zzuu-ssh"
+          echo "== sizes =="
+          du -sh "$app" zzuu-ssh-unsigned.ipa
+          echo "VERIFY OK"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: zzuu-ssh-unsigned-ipa
+          path: zzuu-ssh-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zzuu-ssh-build-logs
+          path: build-logs/*.log
+          if-no-files-found: warn

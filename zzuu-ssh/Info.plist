@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  zzuu-ssh Info.plist — the App's real Info.plist (replaces build-setting generation).
+
+  Why a file instead of INFOPLIST_KEY_ build settings:
+    - NSFaceIDUsageDescription and the NSAppTransportSecurity exception for
+      ip-api.com cannot be expressed through INFOPLIST_KEY_ build settings,
+      so the project uses INFOPLIST_FILE (see the pbxproj change list in the
+      v3 build-prep report). The keys that used to live in INFOPLIST_KEY_
+      (120 Hz + orientations) are carried over here verbatim so nothing is
+      lost when GENERATE_INFOPLIST_FILE is turned off.
+    - $(...) values below are still substituted from the build settings at
+      build time (PRODUCT_BUNDLE_IDENTIFIER, MARKETING_VERSION, etc.).
+
+  Keys carried over from INFOPLIST_KEY_ (were in both Debug and Release):
+    - CADisableMinimumFrameDurationOnPhone = YES  (120 Hz ProMotion)
+    - UISupportedInterfaceOrientations~iphone = Portrait, LandscapeLeft,
+      LandscapeRight
+  New keys (this file is the only place they live):
+    - NSFaceIDUsageDescription: Face ID unlock for the server list + keys.
+    - NSAppTransportSecurity / NSExceptionDomains / ip-api.com:
+      the ip-api.com free tier is HTTP-only (HTTPS is paid), so the
+      GeoIP fallback (Services/GeoIPService.swift, http://ip-api.com/...)
+      needs an ATS exception or every online lookup is blocked.
+      The exception is scoped to ip-api.com only; everything else keeps
+      the ATS default (HTTPS required). No NSAllowsArbitraryLoads.
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh-Hans</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleSignature</key>
+	<string>????</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
+	<key>UISupportedInterfaceOrientations~iphone</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>NSFaceIDUsageDescription</key>
+	<string>用于解锁 zzuu-ssh，保护你的服务器列表与密钥。</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>ip-api.com</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>me.zzuu.zzuu-ssh.url</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>zzuu-ssh</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

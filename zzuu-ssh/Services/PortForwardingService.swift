@@ -1,0 +1,391 @@
+//  zzuu-ssh — 本地端口转发（SSH 本地转发，Local Forwarding）
+//
+//  形态：一条转发 = 本地监听一个端口 + 一条 SSH 连接 + 每条本地连接
+//  对应一条 Citadel `createDirectTCPIPChannel` 到远端 host:port。
+//  只做本地转发（-L）；反向转发（-R）Citadel 的 createRemotePortForward
+//  未在源码中核实到，不做。
+//
+//  架构：
+//  - `NWListener`（只绑 127.0.0.1）收本地连接；
+//  - 每条本地连接：`SSHConnectionManager.citadelClient(for:)` 建一条
+//    SSH 连接（复用跳板链），再 `createDirectTCPIPChannel` 开一条通道；
+//  - 双向桥 `ForwardConnection`：NWConnection.receive 递归收 → 写 NIO
+//    Channel；NIO 侧 `ForwardToNWHandler.channelRead` → NWConnection.send。
+//    任一端关/错，整条桥关。
+//
+//  线程模型：service 是 @MainActor（UI 状态）；桥与 handler 跑在
+//  NIO event loop / NWConnection 的回调队列上，closed 标志用 NSLock 守。
+//  规则持久化在 UserDefaults JSON（key 见下），独立于 ServerStore。
+
+import Citadel
+import Foundation
+import Network
+import NIO
+import SwiftUI
+
+/// 一条本地端口转发规则。
+public struct PortForwardRule: Identifiable, Codable, Equatable {
+    public var id: UUID
+    /// 所属服务器（SSH 连接的目标；跳板链按这台服务器的链走）。
+    public var serverID: UUID
+    /// 显示名；为空时 UI 显示自动生成的 `127.0.0.1:本地 → 远端:端口`。
+    public var name: String
+    /// 本地监听端口（1–65535）。
+    public var localPort: Int
+    /// 远端地址（默认 localhost；相对 SSH 服务器解析）。
+    public var remoteHost: String
+    /// 远端端口（1–65535）。
+    public var remotePort: Int
+    /// 启用开关（新建规则默认开：建完即启动，失败时错误进 lastErrors）。
+    public var isEnabled: Bool
+
+    public init(
+        id: UUID = UUID(),
+        serverID: UUID,
+        name: String = "",
+        localPort: Int,
+        remoteHost: String = "localhost",
+        remotePort: Int,
+        isEnabled: Bool = true
+    ) {
+        self.id = id
+        self.serverID = serverID
+        self.name = name
+        self.localPort = localPort
+        self.remoteHost = remoteHost
+        self.remotePort = remotePort
+        self.isEnabled = isEnabled
+    }
+
+    /// 空名时的自动显示：`127.0.0.1:本地 → 远端:端口`。
+    public var displayName: String {
+        name.isEmpty ? "127.0.0.1:\(localPort) → \(remoteHost):\(remotePort)" : name
+    }
+}
+
+// MARK: - 桥：一对 NWConnection + NIO Channel 的双向转发
+
+/// 一条本地连接对应的桥：持 NWConnection 与 NIO Channel，任一端关/错
+/// 就把两端都关掉。`@unchecked Sendable`：closed 标志在 NSLock 后面，
+/// 其余字段只在桥建立后读。
+private final class ForwardConnection: @unchecked Sendable {
+
+    let nwConnection: NWConnection
+    let channel: Channel
+    private let lock = NSLock()
+    private var closed = false
+
+    init(nwConnection: NWConnection, channel: Channel) {
+        self.nwConnection = nwConnection
+        self.channel = channel
+    }
+
+    /// 关两端（幂等）：NWConnection.cancel + Channel.close。
+    func close() {
+        lock.lock()
+        guard !closed else {
+            lock.unlock()
+            return
+        }
+        closed = true
+        lock.unlock()
+        nwConnection.cancel()
+        channel.close(promise: nil)
+    }
+}
+
+/// NIO 侧入站 handler：通道收到数据 → 发给 NWConnection；
+/// 通道关/错 → 关整条桥。
+private final class ForwardToNWHandler: ChannelInboundHandler, @unchecked Sendable {
+
+    typealias InboundIn = ByteBuffer
+
+    private weak var bridge: ForwardConnection?
+
+    init(bridge: ForwardConnection? = nil) {
+        self.bridge = bridge
+    }
+
+    /// 桥建好后把自己挂到 handler 上（channel 建好时 bridge 才存在，
+    /// 所以 initialize 里先挂一个占位，再补挂——见 startConnection 的注释）。
+    func attach(_ bridge: ForwardConnection) {
+        self.bridge = bridge
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard let bridge else { return }
+        var buffer = unwrapInboundIn(data)
+        guard let bytes = buffer.readData(length: buffer.readableBytes), !bytes.isEmpty else { return }
+        bridge.nwConnection.send(content: bytes, completion: .contentProcessed { [weak bridge] error in
+            if error != nil { bridge?.close() }
+        })
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        bridge?.close()
+        context.fireChannelInactive()
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        bridge?.close()
+        context.fireErrorCaught(error)
+    }
+}
+
+// MARK: - 服务
+
+/// 端口转发服务：规则增删改查 + 启停，状态供 PortForwardingView 显示。
+/// `@Observable @MainActor`，视图直接读；`shared` 供视图层调用。
+@Observable
+@MainActor
+public final class PortForwardingService {
+
+    public static let shared = PortForwardingService()
+
+    /// UserDefaults key（与 Keychain 的 service 同前缀，别改）。
+    private static let storageKey = "me.zzuu.zzuu-ssh.portForwardRules"
+
+    /// 全部规则（持久化）。
+    private(set) var rules: [PortForwardRule] = [] {
+        didSet { persist() }
+    }
+
+    /// 正在运行的规则 id。
+    private(set) var runningIDs: Set<UUID> = []
+
+    /// 最近一次启动/运行失败的错误文案（按规则 id；成功启动后清除）。
+    private(set) var lastErrors: [UUID: String] = [:]
+
+    /// 运行中的实例：规则 id → 监听器 + 它的 SSH 连接们。
+    /// 每条本地连接一条 SSH 连接（复用跳板链），连接列表记在这里，
+    /// 停规则时逐条关。
+    private var running: [UUID: RunningForward] = [:]
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: Self.storageKey),
+           let decoded = try? JSONDecoder().decode([PortForwardRule].self, from: data) {
+            rules = decoded
+        }
+    }
+
+    // MARK: 规则增删改
+
+    /// 新建规则：默认启用，建完即启动（失败时错误进 lastErrors，不弹框）。
+    func addRule(_ rule: PortForwardRule) {
+        rules.append(rule)
+        if rule.isEnabled {
+            start(rule: rule)
+        }
+    }
+
+    func updateRule(_ rule: PortForwardRule) {
+        guard let index = rules.firstIndex(where: { $0.id == rule.id }) else { return }
+        let wasRunning = runningIDs.contains(rule.id)
+        rules[index] = rule
+        if wasRunning {
+            stop(ruleID: rule.id)
+            if rule.isEnabled { start(rule: rule) }
+        } else if rule.isEnabled {
+            start(rule: rule)
+        }
+    }
+
+    func deleteRule(id: UUID) {
+        stop(ruleID: id)
+        rules.removeAll { $0.id == id }
+        lastErrors.removeValue(forKey: id)
+    }
+
+    /// 开关：开即启动，关即停止。
+    func toggle(_ rule: PortForwardRule) {
+        var updated = rule
+        updated.isEnabled.toggle()
+        updateRule(updated)
+    }
+
+    // MARK: 启停
+
+    /// 启动一条规则：建 NWListener 绑 127.0.0.1:localPort。
+    /// 监听失败（端口被占等）时错误进 lastErrors，不抛错（UI 只显示状态）。
+    func start(rule: PortForwardRule) {
+        guard running[rule.id] == nil else { return }
+        guard (1...65_535).contains(rule.localPort),
+              let port = NWEndpoint.Port(rawValue: UInt16(rule.localPort)) else {
+            lastErrors[rule.id] = "本地端口无效：\(rule.localPort)"
+            return
+        }
+        // 只绑回环：requiredLocalEndpoint 把监听地址钉在 127.0.0.1，
+        // 不对外暴露本机端口。v3 CI / 真机核对：该约束在 NWListener 上
+        // 是否确实只绑回环（若无效，须换别的只绑回环写法），见任务汇报。
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: port)
+        let listener: NWListener
+        do {
+            listener = try NWListener(using: parameters)
+        } catch {
+            lastErrors[rule.id] = "监听 \(rule.localPort) 失败：\(error.localizedDescription)"
+            return
+        }
+        let forward = RunningForward(rule: rule, listener: listener)
+        running[rule.id] = forward
+        runningIDs.insert(rule.id)
+        lastErrors.removeValue(forKey: rule.id)
+        listener.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            Task { @MainActor in
+                switch state {
+                case .failed(let error):
+                    self.lastErrors[rule.id] = "监听失败：\(error.localizedDescription)"
+                    self.stop(ruleID: rule.id)
+                case .cancelled:
+                    self.runningIDs.remove(rule.id)
+                default:
+                    break
+                }
+            }
+        }
+        listener.newConnectionHandler = { [weak self, weak forward] connection in
+            guard let self, let forward else { return }
+            Task { @MainActor in
+                self.startConnection(forward: forward, nwConnection: connection)
+            }
+        }
+        listener.start(queue: .global(qos: .utility))
+    }
+
+    /// 停止一条规则：停监听 + 关它名下所有 SSH 连接与通道。
+    func stop(ruleID: UUID) {
+        guard let forward = running.removeValue(forKey: ruleID) else {
+            runningIDs.remove(ruleID)
+            return
+        }
+        forward.listener.cancel()
+        forward.closeAll()
+        runningIDs.remove(ruleID)
+    }
+
+    /// 全部停止（App 退出 / 设置页离开时用）。
+    func stopAll() {
+        for id in running.keys {
+            stop(ruleID: id)
+        }
+    }
+
+    // MARK: 一条本地连接
+
+    /// 本地来了新连接：建 SSH 连接（复用跳板链）+ 开 direct-tcpip 通道，
+    /// 再把两端桥起来。失败时只关这条本地连接，不影响监听器与其他连接。
+    private func startConnection(forward: RunningForward, nwConnection: NWConnection) {
+        let rule = forward.rule
+        nwConnection.stateUpdateHandler = { [weak nwConnection] state in
+            if case .failed = state { nwConnection?.cancel() }
+        }
+        nwConnection.start(queue: .global(qos: .utility))
+        Task.detached(priority: .utility) { [weak forward] in
+            guard let forward else {
+                nwConnection.cancel()
+                return
+            }
+            do {
+                guard let server = SSHConnectionManager.loadServer(id: rule.serverID) else {
+                    throw SSHConnectionError.connectionFailed("服务器已被删除")
+                }
+                let client = try await SSHConnectionManager.shared.citadelClient(for: server)
+                // 每条本地连接一条 SSH 连接：连完记下来，停规则时关。
+                forward.addClient(client)
+                let handler = ForwardToNWHandler()
+                // DirectTCPIP 的用法照 jump(to:) 内部的写法
+                //（Client.swift L221–244 实读，ae8562f）：
+                // targetHost/targetPort 为目标机，originatorAddress 为
+                // 本地发起端（jump 里写死 fe80::1:22，这里写真实的本地端）。
+                let channel = try await client.createDirectTCPIPChannel(using: .DirectTCPIP(
+                    targetHost: rule.remoteHost,
+                    targetPort: rule.remotePort,
+                    originatorAddress: "127.0.0.1:\(rule.localPort)"
+                )) { channel in
+                    // initialize：通道已装 DataToBufferCodec（Citadel 内部），
+                    // handler 直接读写 ByteBuffer。
+                    // v3 CI 核对：createDirectTCPIPChannel 的 initialize 闭包
+                    // 签名——是 (Channel) -> EventLoopFuture<Void> 还是
+                    // async 闭包；这里按“同步加 handler、返回已完成的 future”
+                    // 写，若上游是 async 闭包须改写。
+                    channel.pipeline.addHandler(handler)
+                }
+                let bridge = ForwardConnection(nwConnection: nwConnection, channel: channel)
+                handler.attach(bridge)
+                forward.addBridge(bridge)
+                // NW → SSH：递归收，收到就写通道；收失败/关就关桥。
+                Self.pumpNWToSSH(bridge: bridge)
+            } catch {
+                await MainActor.run {
+                    // 只记最近一次错误：监听器本身还活着，下一条连接仍可试。
+                    self.lastErrors[rule.id] = "转发失败：\(error.localizedDescription)"
+                }
+                nwConnection.cancel()
+            }
+        }
+    }
+
+    /// NWConnection → NIO Channel 的递归接收泵。
+    private static func pumpNWToSSH(bridge: ForwardConnection) {
+        bridge.nwConnection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+            if let data, !data.isEmpty {
+                var buffer = ByteBufferAllocator().buffer(capacity: data.count)
+                buffer.writeBytes(data)
+                bridge.channel.writeAndFlush(buffer, promise: nil)
+            }
+            if isComplete || error != nil {
+                bridge.close()
+                return
+            }
+            pumpNWToSSH(bridge: bridge)
+        }
+    }
+
+    private func persist() {
+        guard let data = try? JSONEncoder().encode(rules) else { return }
+        UserDefaults.standard.set(data, forKey: Self.storageKey)
+    }
+}
+
+/// 一条运行中的转发：监听器 + 它名下所有 SSH 连接与桥。
+private final class RunningForward {
+
+    let rule: PortForwardRule
+    let listener: NWListener
+
+    private let lock = NSLock()
+    private var clients: [Citadel.SSHClient] = []
+    private var bridges: [ForwardConnection] = []
+
+    init(rule: PortForwardRule, listener: NWListener) {
+        self.rule = rule
+        self.listener = listener
+    }
+
+    func addClient(_ client: Citadel.SSHClient) {
+        lock.lock()
+        defer { lock.unlock() }
+        clients.append(client)
+    }
+
+    func addBridge(_ bridge: ForwardConnection) {
+        lock.lock()
+        defer { lock.unlock() }
+        bridges.append(bridge)
+    }
+
+    /// 关名下所有桥与 SSH 连接（停规则时调）。
+    func closeAll() {
+        lock.lock()
+        let bridges = self.bridges
+        let clients = self.clients
+        self.bridges.removeAll()
+        self.clients.removeAll()
+        lock.unlock()
+        for bridge in bridges { bridge.close() }
+        for client in clients {
+            Task { try? await client.close() }
+        }
+    }
+}

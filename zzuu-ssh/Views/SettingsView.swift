@@ -1,0 +1,212 @@
+//  zzuu-ssh — 设置页
+
+import SwiftUI
+
+/// 设置页：字体大小（Slider 10–24，步进 1，实时预览）、外观三选一、
+/// 安全（生物识别解锁开关、密钥管理入口）、关于。
+/// 外观只写 AppSettings.appearance，真正换肤由 App 入口读该值后
+/// 挂 .preferredColorScheme 实现，不在这里改。
+struct SettingsView: View {
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        // @Bindable 才能拿到 $settings.fontSize 这种绑定。
+        @Bindable var settings = settings
+        @Bindable var biometricLock = BiometricLock.shared
+        // v3 iCloud 同步：单例 @Observable，开关 / 状态 / 手动同步都走它。
+        @Bindable var sync = CloudSyncService.shared
+        Form {
+            Section("终端字体") {
+                Slider(value: $settings.fontSize, in: 10...24, step: 1) {
+                    Text("字体大小")
+                }
+                // 实时预览：等宽示例文字，跟着 Slider 走。
+                Text("The quick brown fox jumps over the lazy dog 0123456789")
+                    .font(.system(size: CGFloat(settings.fontSize), design: .monospaced))
+                    .lineLimit(2)
+                Text("当前：\(Int(settings.fontSize)) pt")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            // v2：终端显示（U1 全屏、U4 光标、U31 键盘外观、U32 安全区）。
+            // 值只写 AppSettings，应用由 TerminalPageView 读（已接线）。
+            Section("终端") {
+                Toggle("全屏沉浸", isOn: $settings.isTerminalFullscreen)
+                Picker("光标形状", selection: $settings.cursorShape) {
+                    ForEach(TerminalCursorShape.allCases, id: \.self) { shape in
+                        Text(shape.label).tag(shape)
+                    }
+                }
+                Toggle("光标闪烁", isOn: $settings.cursorBlink)
+                Picker("光标颜色", selection: $settings.cursorColorHex) {
+                    Text("跟随前景").tag("")
+                    Text("白").tag("#FFFFFF")
+                    Text("雾蓝").tag("#97B1F0")
+                    Text("绿").tag("#4ADE80")
+                    Text("琥珀").tag("#FBBF24")
+                }
+                Picker("键盘外观", selection: $settings.keyboardAppearance) {
+                    ForEach(TerminalKeyboardAppearance.allCases, id: \.self) { item in
+                        Text(item.label).tag(item)
+                    }
+                }
+                Picker("安全区布局", selection: $settings.safeAreaMode) {
+                    ForEach(TerminalSafeAreaMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                Text("安全区选“填满”时终端铺到屏幕边缘，灵动岛 / 刘海可能遮住第一行。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("外观") {
+                appearanceRow(title: "跟随系统", selected: settings.appearance == .system) {
+                    settings.appearance = .system
+                }
+                appearanceRow(title: "浅色", selected: settings.appearance == .light) {
+                    settings.appearance = .light
+                }
+                appearanceRow(title: "深色", selected: settings.appearance == .dark) {
+                    settings.appearance = .dark
+                }
+            }
+
+            Section("安全") {
+                Toggle(isOn: $biometricLock.isEnabled) {
+                    Label("\(biometricLock.biometryLabel)解锁", systemImage: biometricLock.biometryIconName)
+                }
+                .disabled(!biometricLock.canUseBiometrics)
+                if !biometricLock.canUseBiometrics {
+                    Text("此设备未设置面容 ID / 触控 ID，请先在系统设置里录入。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if biometricLock.isEnabled {
+                    Text("打开后，下次启动 App 需要\(biometricLock.biometryLabel)解锁；识别失败不会退到密码解锁。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                NavigationLink {
+                    KeyManagementView()
+                } label: {
+                    Label("密钥管理", systemImage: "key.fill")
+                }
+            }
+
+            Section("连接") {
+                NavigationLink {
+                    JumpHostPickerView()
+                } label: {
+                    Label("跳板机", systemImage: "server.rack")
+                }
+                NavigationLink {
+                    PortForwardingView()
+                } label: {
+                    Label("端口转发", systemImage: "arrow.left.arrow.right")
+                }
+            }
+
+            Section("同步") {
+                Toggle(isOn: Binding(
+                    get: { sync.isEnabled },
+                    // 不直接绑 $sync.isEnabled：开 / 关要先查 iCloud 可用性、
+                    // 可用才拉 + 推，走 setEnabled 统一处理。
+                    set: { newValue in
+                        Task { await CloudSyncService.shared.setEnabled(newValue) }
+                    }
+                )) {
+                    Label("iCloud 同步", systemImage: "icloud")
+                }
+
+                // 状态行：可用 / 不可用 / 上次同步时间（见 statusSummary）。
+                HStack {
+                    Text("状态")
+                    Spacer()
+                    Text(sync.statusSummary)
+                        .foregroundStyle(sync.availability == .available ? .secondary : Color.mistWarning)
+                        .multilineTextAlignment(.trailing)
+                }
+
+                // 手动刷新：立即拉 + 推一次；同步中或 iCloud 不可用时禁用。
+                Button {
+                    Task { await CloudSyncService.shared.syncNow() }
+                } label: {
+                    HStack {
+                        Text("立即同步")
+                        Spacer()
+                        if sync.isSyncing {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(!sync.isEnabled || sync.isSyncing || sync.availability != .available)
+
+                // 中文提示：成功 / 失败都写这里，不弹 alert、不阻塞本地使用。
+                if let message = sync.lastMessage {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Text("服务器列表与密码/私钥同步到 iCloud（私有库，仅自己可见）；密码/私钥先加密再上传，同步密钥不出本机钥匙串。关闭后只留本地数据，不删除云端记录。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if sync.isEnabled && !sync.isSyncKeyShared {
+                    Text("同步密钥未进 iCloud 钥匙串：本设备密码解不开新设备的云端密码，新设备上需重新输入密码。请在各设备系统设置里开启 iCloud 钥匙串。")
+                        .font(.caption)
+                        .foregroundStyle(Color.mistWarning)
+                }
+                Text("免费 Apple ID 侧载时 CloudKit 容器可能开不通；开不通只留本地使用，不影响其他功能。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("状态告警") {
+                NavigationLink {
+                    StatusAlertSettingsView()
+                } label: {
+                    Label("状态告警", systemImage: "bell.badge")
+                }
+                Text("CPU / 内存 / 磁盘超过阈值时提醒。后台检查受系统限制，不保证准时；App 打开时随状态轮询检查。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("关于") {
+                aboutRow(label: "名称", value: "zzuu-ssh")
+                aboutRow(label: "版本", value: "v1")
+                aboutRow(label: "许可证", value: "GPLv3 开源")
+                Text("全部免费，无内购。")
+                    .font(.subheadline)
+            }
+        }
+        .navigationTitle("设置")
+    }
+
+    private func appearanceRow(
+        title: String,
+        selected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(Color.mistAccent)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func aboutRow(label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text(value)
+                .foregroundStyle(.secondary)
+        }
+    }
+}

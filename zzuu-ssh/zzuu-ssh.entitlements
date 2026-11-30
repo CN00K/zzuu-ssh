@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  zzuu-ssh.entitlements — 主 App 的 capabilities（v3/v4）：
+  - CloudKit（v3 iCloud 同步，容器 iCloud.me.zzuu.zzuu-ssh）
+  - App Groups（v4 F13 小组件共享缓存，group.me.zzuu.zzuu-ssh）
+  由 pbxproj 的 CODE_SIGN_ENTITLEMENTS 指向；Xcode Capabilities 里
+  勾 iCloud（CloudKit）与 App Groups 时保持与这里一致。
+  注意：免费 Apple ID 不一定能建 CloudKit 容器，见 CloudSyncService
+  的降级处理——同步开不了时只本地用，不崩。
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.developer.icloud-container-identifiers</key>
+	<array>
+		<string>iCloud.me.zzuu.zzuu-ssh</string>
+	</array>
+	<key>com.apple.developer.icloud-services</key>
+	<array>
+		<string>CloudKit</string>
+	</array>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.me.zzuu.zzuu-ssh</string>
+	</array>
+</dict>
+</plist>

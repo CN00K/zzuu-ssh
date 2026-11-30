@@ -1,0 +1,1059 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		019EB3D3ACEE3422A8A773C0 /* Crypto in Frameworks */ = {isa = PBXBuildFile; productRef = 7917464E6488AD2681EDFBA6 /* Crypto */; };
+		09799154045B29A1858E6AFA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CAC7CC9F1AC9D70BAA650CD7 /* Assets.xcassets */; };
+		0FFB72AACDFB0CB45F2B48D3 /* RootfsManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6B49FC5E222F59CA28FF109 /* RootfsManager.swift */; };
+		145CCB2AD0F9FEAB87CF370A /* AddServerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42AD89755050720574A90C56 /* AddServerView.swift */; };
+		17D76809FECC0DCD44B2E34A /* SFTPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B17ED666081A778D627F3550 /* SFTPClient.swift */; };
+		198E10F506837C4615E3A81E /* ISHSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2ABBE6C318D4A3A4E2ABCA69 /* ISHSession.swift */; };
+		1D27E3EDBF267B269FA962B0 /* LocalTerminalManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED270BA6798845063E0A3F5B /* LocalTerminalManager.swift */; };
+		1D2CD0E935A158D2204F585D /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 767FE8913C0C34F436EC395E /* libsqlite3.tbd */; };
+		202566B69A16242B47FC176A /* ISHCrashHandler.m in Sources */ = {isa = PBXBuildFile; fileRef = ACCB30E335187A3D01C31A33 /* ISHCrashHandler.m */; };
+		253004948A7A21949C4DBA00 /* ISHFakefsMeta.m in Sources */ = {isa = PBXBuildFile; fileRef = 6F08BE47B549AB734E06CB6F /* ISHFakefsMeta.m */; };
+		25FF3AF951815311F5EF0C04 /* ISHResourceGovernor.m in Sources */ = {isa = PBXBuildFile; fileRef = C0BDC96044F0C6F46B14D18F /* ISHResourceGovernor.m */; };
+		2F14AD8C8741F310C698F29C /* MistGlass.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52BE2DCC50E3A98606EEA24B /* MistGlass.swift */; };
+		33FC62DECB69F4C744B69589 /* NIOPosix in Frameworks */ = {isa = PBXBuildFile; productRef = C139B59F2BFD15EBCDF93B1D /* NIOPosix */; };
+		351AB74DC9C66F14E2704D65 /* ISHRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9942C902CF6679E4485637BB /* ISHRuntime.swift */; };
+		458FEE197F22B12899CBACF9 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A41FF7E0F5034B4907AEFD3 /* AppSettings.swift */; };
+		47608E1C0E848A835606B3B8 /* ISHZip.m in Sources */ = {isa = PBXBuildFile; fileRef = A7BAC5A5FD41D8B9D2883D4D /* ISHZip.m */; };
+		4ECA999AE8E75F02B9E143AF /* SSHConnectionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 826352543924770BD22ACCF1 /* SSHConnectionManager.swift */; };
+		4F37AF9C0E77EB5F5F660E50 /* SSHShellSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = D755F9C1E3DA45AC407B81AB /* SSHShellSession.swift */; };
+		5DCB5502F3AB204B6F8D47D6 /* TerminalPageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A9E62ED1792F120AC17A3AF /* TerminalPageView.swift */; };
+		679742E9BD46D32E29524505 /* OpenSSHKeyParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A9C98350EE553281491AF14 /* OpenSSHKeyParser.swift */; };
+		75B10690667A5FBFA44434BD /* Server.swift in Sources */ = {isa = PBXBuildFile; fileRef = D940B415D27EB5D3E178A367 /* Server.swift */; };
+		7DF367EE3F53B5D4E6176EDF /* LocalTerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B890DCA331F904F7655A975 /* LocalTerminalView.swift */; };
+		7EEA0252B6A24C91755F0428 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1418F95443A0EB9726D0F2D3 /* KeychainStore.swift */; };
+		8708D20AD7886559DA701529 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 0903D8EFE0BB6DF0BD2FC32C /* SwiftTerm */; };
+		8BF235B8643E727EF19CA049 /* ServerStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16537679911F653C76056451 /* ServerStore.swift */; };
+		974C380211C82995463166F3 /* ISHKernel.m in Sources */ = {isa = PBXBuildFile; fileRef = 3725F63B1F5D4AA87A5FCFD5 /* ISHKernel.m */; };
+		B92A732F5AE28E391B52FCB4 /* SFTPModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0F260BF599BBE9510DCE050 /* SFTPModels.swift */; };
+		BECEF273DC695AA42A9115BB /* ISHShellExecutor.m in Sources */ = {isa = PBXBuildFile; fileRef = 7656EA33B668ADC80CB53C9A /* ISHShellExecutor.m */; };
+		BF0B6E885E5C168FB662BD64 /* TerminalDataSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9EFBD85BE0FD02D44F5F20A /* TerminalDataSource.swift */; };
+		C54F63E1E28574A0B9B51772 /* alpine-rootfs.zip in Resources */ = {isa = PBXBuildFile; fileRef = C96A0156FEE78B5C3D5E56EC /* alpine-rootfs.zip */; };
+		C936982215979E127800683A /* libz.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 56D51722A71BFA498F2A565F /* libz.tbd */; };
+		CFF3E8F9CA15C31027AEDBAC /* HostKeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 961E4B3DA7AA4D760E5DD395 /* HostKeyStore.swift */; };
+		D9A69421CF228B042BDE2D77 /* ServerListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 124973D6701C7D5BA5D75F05 /* ServerListView.swift */; };
+		DD53FE15BBDC42512A71B004 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = 84EE4E94CDF801EF21170FA4 /* NIOCore */; };
+		E2BACE4F780E3505E92A3355 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F84B2A6B8D0C2DEE5FF7E8D5 /* ContentView.swift */; };
+		ED4E598719732E26F8E162C8 /* NIO in Frameworks */ = {isa = PBXBuildFile; productRef = A1B4C3BB0E858E706365CB5B /* NIO */; };
+		EDE319E615EE55A10D252D85 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42B2B64EE2C080015330F54F /* SettingsView.swift */; };
+		F72E611913CF95ED6747E5BF /* SFTPBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 572D2E21C18130FCC806E61E /* SFTPBrowserView.swift */; };
+		FC18682EAE7B35F5022042A9 /* zzuu-sshApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AE1C52007EE22C1D4D76507 /* zzuu-sshApp.swift */; };
+		D8F04E96C6A8241815B9C773 /* AccessoryBarCustomizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 270294D7AD3271490869905F /* AccessoryBarCustomizer.swift */; };
+		3A2D909D4A01DD9B4696DD9B /* FilePreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BADFA912EB8AFB6C682D44AF /* FilePreviewView.swift */; };
+		CA697C59BF145AB0BC79EE05 /* JumpHostConfigView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06D59CD53426A09978FE6C29 /* JumpHostConfigView.swift */; };
+		958F439883036BA68FEFB483 /* KeyManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67EDC54BA641F5D2A399A929 /* KeyManagementView.swift */; };
+		0820E3C5D800D6173A90D0AE /* LockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FA3080F4D4763B888F96BD7 /* LockView.swift */; };
+		0BB52B85372953A9909E9DAC /* PortForwardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DF868FF2C9390C61F073801 /* PortForwardingView.swift */; };
+		1D8B361B9B8AB7B94B22F310 /* ProcessListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F04A33BD15E37C868CC2E85 /* ProcessListView.swift */; };
+		62E7116ECE938335FB894092 /* QuickConnectBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = E244D27384E42DCE9E0819EC /* QuickConnectBar.swift */; };
+		DF0A98993CA9B6E8DB421AB2 /* QuickInstallView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0F8E70D5B594AC53D2D9F9A /* QuickInstallView.swift */; };
+		39DB48975048141D8182E4DE /* SFTPDualPaneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70F7316A89698E3A56582522 /* SFTPDualPaneView.swift */; };
+		F47E66C56B8706D1C4D1CB59 /* SFTPTextEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98D5AD780E57441E63EAE691 /* SFTPTextEditorView.swift */; };
+		C28B5177215C88D2B6F04BE6 /* SSHConfigImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2597E16C8B742A28A15F99B /* SSHConfigImportView.swift */; };
+		9BE4638890898AB74C0889DE /* ServerDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A252D91753C1428F3A43F74D /* ServerDetailView.swift */; };
+		6DB645363F91F2494EC53146 /* ServerStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2334CAB1AAEA94747D88E2B5 /* ServerStatusView.swift */; };
+		6C7766317D950FB99CC35E00 /* SessionTabBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AAD1020E1BE41C49A878B21 /* SessionTabBar.swift */; };
+		4562FE5431D1C97F08751DF2 /* SnippetPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3EA269D676AB263C8DD72A4 /* SnippetPickerView.swift */; };
+		52735AB2EF901793EBC5081F /* SplitTerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 419CE19DF23E034A4046F4EB /* SplitTerminalView.swift */; };
+		2BDE29DF48647A76D42F419B /* StatusAlertSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68AA23C3918C0DB10C15CF35 /* StatusAlertSettingsView.swift */; };
+		1C1CE1950F9BF530314EACF6 /* TerminalContainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1D0D2CC47B16390FD28920 /* TerminalContainerView.swift */; };
+		FBD0009E4A2ADFC2B2D50B45 /* TerminalRecordingPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE89B2A53A4A5D5E4A9535F5 /* TerminalRecordingPlayerView.swift */; };
+		CF8B8EF6F6BC156E99DEFB02 /* TerminalSearchBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 007BF9B590E2D9DC0E491BE5 /* TerminalSearchBar.swift */; };
+		AD8B851865622D6DCD772453 /* TerminalThemePickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08EEC24040A407D1E0EB0617 /* TerminalThemePickerView.swift */; };
+		046346371061909185B08D70 /* TmuxSessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFF83B37485CDEBCE683797C /* TmuxSessionView.swift */; };
+		4A7BD38CD79F3475D316039D /* TransferQueueView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E9C8C98F1C49CAEC2427609 /* TransferQueueView.swift */; };
+		9934583F5F8A8D52A1BEB604 /* ActivityLogStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA4502B2C5F436B4C9FEAA4E /* ActivityLogStore.swift */; };
+		4494B58B832821F465CD1E3D /* BiometricLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67EABEACDAE03EF2C6AD376D /* BiometricLock.swift */; };
+		12F395B031275F20F9AE4D12 /* CloudSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B766EDF1A0BD95191CA475DA /* CloudSyncService.swift */; };
+		1BD6003CE2236D9D0B8272F4 /* ConnectionHealthMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FFCC92F33F67A8F4841244E /* ConnectionHealthMonitor.swift */; };
+		CE6AAA2E3B13DBF586A4031E /* DeepLinkStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79A3422B78DF4A58EDA9C436 /* DeepLinkStore.swift */; };
+		54431BC749DCA48E459E609B /* EncryptedBackupService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87441EAF9777584B024BBBA5 /* EncryptedBackupService.swift */; };
+		E9C810829D4C21F86B4B810A /* EnvironmentDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73752AA54ABA2702501AC1A7 /* EnvironmentDetector.swift */; };
+		D4D3427695484E89AAE56F47 /* GeoIPService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91B3D1D1A72D5EDAB7C318BC /* GeoIPService.swift */; };
+		2772528EE0B0740A1B48E931 /* JumpHostStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DF90C10757C15C935E8DADE /* JumpHostStore.swift */; };
+		07C3539279F4C1F1579FC283 /* KeyGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 327AA2F7BC5F6BC6ACA9FCEF /* KeyGenerator.swift */; };
+		734A4F67029F36F7E57AFEEA /* PortForwardingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA80D8D61B1B51DA9529E2FA /* PortForwardingService.swift */; };
+		B2EA22FA43347F20B69ABDE2 /* QuickInstallService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DBFAC7E5316AC25B8FCF0B3 /* QuickInstallService.swift */; };
+		0AF71144763B11BEF7895D01 /* SSHConfigImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEC588E9C96B309278E974DF /* SSHConfigImporter.swift */; };
+		DD2D14A2CCA78CC9E0538037 /* ServerImportExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84CA018A3ADBD69F50C61E8D /* ServerImportExport.swift */; };
+		5A4E1CB8A4EEA969AFDBFB15 /* ServerStatusService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6B9C1D860A11C86AC0A64C7 /* ServerStatusService.swift */; };
+		29B2D4CB5C734624D0BC94D3 /* ServerTransferService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A37DE2945F449AD18199AA88 /* ServerTransferService.swift */; };
+		73A67C80E11B87E534DE25CB /* SnippetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE4237DA1A0B192412E7D8C4 /* SnippetStore.swift */; };
+		F86727B3C5DF4C7BAE275F0F /* SpotlightIndexer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0134562FD238B40A9B6F425 /* SpotlightIndexer.swift */; };
+		D1AEA591773974D7A2526179 /* StatusAlertService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77625D4F72E8CDF738624C34 /* StatusAlertService.swift */; };
+		7F194DAB19A6B3438D8FEC4B /* TerminalFontManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 293FAF541817479EE7BD3392 /* TerminalFontManager.swift */; };
+		C6E5F7B01BFD364DC3B29D82 /* TerminalRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A08178DF75C31942120E0A89 /* TerminalRecorder.swift */; };
+		8BABD3C34EE745ED6DE7AE71 /* TerminalSessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A27BC0DC190B22BCF579D040 /* TerminalSessionStore.swift */; };
+		BA6B2AFFE565F674C0E5CC13 /* TerminalThemeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DC616A621E853CEC3BD7E22 /* TerminalThemeService.swift */; };
+		BA1F41A50D241868218A732E /* TmuxService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC09CBDD8C6AB96CC97FABBA /* TmuxService.swift */; };
+		01C193A0F9F509189894BAE7 /* TransferQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = D47E40A653CE6EA69DC14D58 /* TransferQueue.swift */; };
+		93B7ED80C1416E608FF363DC /* ServerStatusWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A20AE8A6ABBF5C12CFF7B80 /* ServerStatusWidget.swift */; };
+		55CC5E9A85974D45CEEB38F7 /* WidgetServerCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C6D70AB902475BFAD00FCF3 /* WidgetServerCache.swift */; };
+		5E4225F07D594E76B13E15F7 /* WidgetServerCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C6D70AB902475BFAD00FCF3 /* WidgetServerCache.swift */; };
+		D9CC6F33982985E7C4A19B5B /* ZZUUSSHWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CAAB4ABD31E0C64D02E88A8 /* ZZUUSSHWidgets.swift */; };
+		CD7C17069A35484B4C744415 /* dbip-country-lite.csv in Resources */ = {isa = PBXBuildFile; fileRef = 842EAD71E7270F208125BFD9 /* dbip-country-lite.csv */; };
+		D654BC0186A792A90F8EBE38 /* Citadel in Frameworks */ = {isa = PBXBuildFile; productRef = 490EC12B510D5E7B9FA0D708 /* Citadel */; };
+		E17055033D3599E7F671F8C4 /* Logging in Frameworks */ = {isa = PBXBuildFile; productRef = 8916EA591146E558493C9A31 /* Logging */; };
+		67D2A07DE195CD9B13EF2A65 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E31526B2C08F31E5B0B39BC1 /* WidgetKit.framework */; };
+		8196BF88D5F0572689C8D6C1 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 80136DAF5365549F2142CA60 /* SwiftUI.framework */; };
+		8803E86FACBE8C53B1D65B9B /* zzuu-sshWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 229EF2E5BCB3287D5BCD3D79 /* zzuu-sshWidgets.appex */; };
+/* End PBXBuildFile section */
+/* Begin PBXContainerItemProxy section */
+		5E69D92BAA5438F904BC8833 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E5793D283C92F35CD37EB87B /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C87FFC74BC67837878ED5702;
+			remoteInfo = zzuu-sshWidgets;
+		};
+/* End PBXContainerItemProxy section */
+
+
+/* Begin PBXTargetDependency section */
+		0B5531AAF43F94DD4CD36C72 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C87FFC74BC67837878ED5702 /* zzuu-sshWidgets */;
+			targetProxy = 5E69D92BAA5438F904BC8833 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+
+/* Begin PBXCopyFilesBuildPhase section */
+		F960F5E1B5F5643D5AD8FD88 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				8803E86FACBE8C53B1D65B9B /* zzuu-sshWidgets.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+
+
+/* Begin PBXFileReference section */
+		0AE1C52007EE22C1D4D76507 /* zzuu-sshApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = zzuu-sshApp.swift; sourceTree = "<group>"; };
+		124973D6701C7D5BA5D75F05 /* ServerListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerListView.swift; sourceTree = "<group>"; };
+		1418F95443A0EB9726D0F2D3 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		16537679911F653C76056451 /* ServerStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerStore.swift; sourceTree = "<group>"; };
+		29E1674BDC8662E3819C52E7 /* ISHZip.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ISHZip.h; sourceTree = "<group>"; };
+		2A9E62ED1792F120AC17A3AF /* TerminalPageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPageView.swift; sourceTree = "<group>"; };
+		2ABBE6C318D4A3A4E2ABCA69 /* ISHSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ISHSession.swift; sourceTree = "<group>"; };
+		3725F63B1F5D4AA87A5FCFD5 /* ISHKernel.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ISHKernel.m; sourceTree = "<group>"; };
+		39573E84C28A9C2227C8168A /* ISHBridgingHeader.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ISHBridgingHeader.h; sourceTree = "<group>"; };
+		3B890DCA331F904F7655A975 /* LocalTerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalTerminalView.swift; sourceTree = "<group>"; };
+		42AD89755050720574A90C56 /* AddServerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddServerView.swift; sourceTree = "<group>"; };
+		42B2B64EE2C080015330F54F /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		4A9C98350EE553281491AF14 /* OpenSSHKeyParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenSSHKeyParser.swift; sourceTree = "<group>"; };
+		52BE2DCC50E3A98606EEA24B /* MistGlass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MistGlass.swift; sourceTree = "<group>"; };
+		54E435CA2FF73CD5EF346F13 /* zzuu-ssh.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = zzuu-ssh.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		56D51722A71BFA498F2A565F /* libz.tbd */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.text-based-dylib-definition; name = libz.tbd; path = usr/lib/libz.tbd; sourceTree = SDKROOT; };
+		572D2E21C18130FCC806E61E /* SFTPBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPBrowserView.swift; sourceTree = "<group>"; };
+		6EC52065AA0D2CE96F77BA3E /* ISHFakefsMeta.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ISHFakefsMeta.h; sourceTree = "<group>"; };
+		6F08BE47B549AB734E06CB6F /* ISHFakefsMeta.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ISHFakefsMeta.m; sourceTree = "<group>"; };
+		7656EA33B668ADC80CB53C9A /* ISHShellExecutor.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ISHShellExecutor.m; sourceTree = "<group>"; };
+		767FE8913C0C34F436EC395E /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.text-based-dylib-definition; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
+		76890490651F11B2246DDA21 /* ISHResourceGovernor.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ISHResourceGovernor.h; sourceTree = "<group>"; };
+		7A41FF7E0F5034B4907AEFD3 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
+		826352543924770BD22ACCF1 /* SSHConnectionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHConnectionManager.swift; sourceTree = "<group>"; };
+		8FA764DC014239874AB3859C /* ISHCrashHandler.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ISHCrashHandler.h; sourceTree = "<group>"; };
+		961E4B3DA7AA4D760E5DD395 /* HostKeyStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostKeyStore.swift; sourceTree = "<group>"; };
+		9942C902CF6679E4485637BB /* ISHRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ISHRuntime.swift; sourceTree = "<group>"; };
+		A5033091E2389CC7F782AF0B /* ISHShellExecutor.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ISHShellExecutor.h; sourceTree = "<group>"; };
+		A7BAC5A5FD41D8B9D2883D4D /* ISHZip.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ISHZip.m; sourceTree = "<group>"; };
+		ACCB30E335187A3D01C31A33 /* ISHCrashHandler.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ISHCrashHandler.m; sourceTree = "<group>"; };
+		B17ED666081A778D627F3550 /* SFTPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPClient.swift; sourceTree = "<group>"; };
+		B6B49FC5E222F59CA28FF109 /* RootfsManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootfsManager.swift; sourceTree = "<group>"; };
+		C0BDC96044F0C6F46B14D18F /* ISHResourceGovernor.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ISHResourceGovernor.m; sourceTree = "<group>"; };
+		C96A0156FEE78B5C3D5E56EC /* alpine-rootfs.zip */ = {isa = PBXFileReference; lastKnownFileType = archive.zip; path = IShArtifacts/alpine-rootfs.zip; sourceTree = "<group>"; };
+		CAC7CC9F1AC9D70BAA650CD7 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		D755F9C1E3DA45AC407B81AB /* SSHShellSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHShellSession.swift; sourceTree = "<group>"; };
+		D940B415D27EB5D3E178A367 /* Server.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Server.swift; sourceTree = "<group>"; };
+		E0F260BF599BBE9510DCE050 /* SFTPModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPModels.swift; sourceTree = "<group>"; };
+		E9EFBD85BE0FD02D44F5F20A /* TerminalDataSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalDataSource.swift; sourceTree = "<group>"; };
+		ED270BA6798845063E0A3F5B /* LocalTerminalManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalTerminalManager.swift; sourceTree = "<group>"; };
+		F09C20CA30F3FFF3D99BC4D0 /* ISHKernel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ISHKernel.h; sourceTree = "<group>"; };
+		F84B2A6B8D0C2DEE5FF7E8D5 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		270294D7AD3271490869905F /* AccessoryBarCustomizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessoryBarCustomizer.swift; sourceTree = "<group>"; };
+		BADFA912EB8AFB6C682D44AF /* FilePreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilePreviewView.swift; sourceTree = "<group>"; };
+		06D59CD53426A09978FE6C29 /* JumpHostConfigView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JumpHostConfigView.swift; sourceTree = "<group>"; };
+		67EDC54BA641F5D2A399A929 /* KeyManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyManagementView.swift; sourceTree = "<group>"; };
+		3FA3080F4D4763B888F96BD7 /* LockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockView.swift; sourceTree = "<group>"; };
+		0DF868FF2C9390C61F073801 /* PortForwardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortForwardingView.swift; sourceTree = "<group>"; };
+		2F04A33BD15E37C868CC2E85 /* ProcessListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessListView.swift; sourceTree = "<group>"; };
+		E244D27384E42DCE9E0819EC /* QuickConnectBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickConnectBar.swift; sourceTree = "<group>"; };
+		C0F8E70D5B594AC53D2D9F9A /* QuickInstallView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickInstallView.swift; sourceTree = "<group>"; };
+		70F7316A89698E3A56582522 /* SFTPDualPaneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPDualPaneView.swift; sourceTree = "<group>"; };
+		98D5AD780E57441E63EAE691 /* SFTPTextEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPTextEditorView.swift; sourceTree = "<group>"; };
+		A2597E16C8B742A28A15F99B /* SSHConfigImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHConfigImportView.swift; sourceTree = "<group>"; };
+		A252D91753C1428F3A43F74D /* ServerDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerDetailView.swift; sourceTree = "<group>"; };
+		2334CAB1AAEA94747D88E2B5 /* ServerStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerStatusView.swift; sourceTree = "<group>"; };
+		7AAD1020E1BE41C49A878B21 /* SessionTabBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionTabBar.swift; sourceTree = "<group>"; };
+		C3EA269D676AB263C8DD72A4 /* SnippetPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnippetPickerView.swift; sourceTree = "<group>"; };
+		419CE19DF23E034A4046F4EB /* SplitTerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SplitTerminalView.swift; sourceTree = "<group>"; };
+		68AA23C3918C0DB10C15CF35 /* StatusAlertSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusAlertSettingsView.swift; sourceTree = "<group>"; };
+		5C1D0D2CC47B16390FD28920 /* TerminalContainerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalContainerView.swift; sourceTree = "<group>"; };
+		DE89B2A53A4A5D5E4A9535F5 /* TerminalRecordingPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalRecordingPlayerView.swift; sourceTree = "<group>"; };
+		007BF9B590E2D9DC0E491BE5 /* TerminalSearchBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSearchBar.swift; sourceTree = "<group>"; };
+		08EEC24040A407D1E0EB0617 /* TerminalThemePickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalThemePickerView.swift; sourceTree = "<group>"; };
+		AFF83B37485CDEBCE683797C /* TmuxSessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxSessionView.swift; sourceTree = "<group>"; };
+		0E9C8C98F1C49CAEC2427609 /* TransferQueueView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferQueueView.swift; sourceTree = "<group>"; };
+		BA4502B2C5F436B4C9FEAA4E /* ActivityLogStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityLogStore.swift; sourceTree = "<group>"; };
+		67EABEACDAE03EF2C6AD376D /* BiometricLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiometricLock.swift; sourceTree = "<group>"; };
+		B766EDF1A0BD95191CA475DA /* CloudSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSyncService.swift; sourceTree = "<group>"; };
+		0FFCC92F33F67A8F4841244E /* ConnectionHealthMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionHealthMonitor.swift; sourceTree = "<group>"; };
+		79A3422B78DF4A58EDA9C436 /* DeepLinkStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepLinkStore.swift; sourceTree = "<group>"; };
+		87441EAF9777584B024BBBA5 /* EncryptedBackupService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EncryptedBackupService.swift; sourceTree = "<group>"; };
+		73752AA54ABA2702501AC1A7 /* EnvironmentDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnvironmentDetector.swift; sourceTree = "<group>"; };
+		91B3D1D1A72D5EDAB7C318BC /* GeoIPService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeoIPService.swift; sourceTree = "<group>"; };
+		9DF90C10757C15C935E8DADE /* JumpHostStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JumpHostStore.swift; sourceTree = "<group>"; };
+		327AA2F7BC5F6BC6ACA9FCEF /* KeyGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyGenerator.swift; sourceTree = "<group>"; };
+		EA80D8D61B1B51DA9529E2FA /* PortForwardingService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortForwardingService.swift; sourceTree = "<group>"; };
+		0DBFAC7E5316AC25B8FCF0B3 /* QuickInstallService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickInstallService.swift; sourceTree = "<group>"; };
+		CEC588E9C96B309278E974DF /* SSHConfigImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHConfigImporter.swift; sourceTree = "<group>"; };
+		84CA018A3ADBD69F50C61E8D /* ServerImportExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerImportExport.swift; sourceTree = "<group>"; };
+		C6B9C1D860A11C86AC0A64C7 /* ServerStatusService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerStatusService.swift; sourceTree = "<group>"; };
+		A37DE2945F449AD18199AA88 /* ServerTransferService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerTransferService.swift; sourceTree = "<group>"; };
+		FE4237DA1A0B192412E7D8C4 /* SnippetStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnippetStore.swift; sourceTree = "<group>"; };
+		B0134562FD238B40A9B6F425 /* SpotlightIndexer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpotlightIndexer.swift; sourceTree = "<group>"; };
+		77625D4F72E8CDF738624C34 /* StatusAlertService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusAlertService.swift; sourceTree = "<group>"; };
+		293FAF541817479EE7BD3392 /* TerminalFontManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalFontManager.swift; sourceTree = "<group>"; };
+		A08178DF75C31942120E0A89 /* TerminalRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalRecorder.swift; sourceTree = "<group>"; };
+		A27BC0DC190B22BCF579D040 /* TerminalSessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSessionStore.swift; sourceTree = "<group>"; };
+		9DC616A621E853CEC3BD7E22 /* TerminalThemeService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalThemeService.swift; sourceTree = "<group>"; };
+		DC09CBDD8C6AB96CC97FABBA /* TmuxService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxService.swift; sourceTree = "<group>"; };
+		D47E40A653CE6EA69DC14D58 /* TransferQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferQueue.swift; sourceTree = "<group>"; };
+		1A20AE8A6ABBF5C12CFF7B80 /* ServerStatusWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerStatusWidget.swift; sourceTree = "<group>"; };
+		3C6D70AB902475BFAD00FCF3 /* WidgetServerCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetServerCache.swift; sourceTree = "<group>"; };
+		9CAAB4ABD31E0C64D02E88A8 /* ZZUUSSHWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZZUUSSHWidgets.swift; sourceTree = "<group>"; };
+		842EAD71E7270F208125BFD9 /* dbip-country-lite.csv */ = {isa = PBXFileReference; lastKnownFileType = text; path = dbip-country-lite.csv; sourceTree = "<group>"; };
+		F93739A5195542473D3E66B3 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		767B7BDCE379E9319E33145A /* zzuu-ssh.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = zzuu-ssh.entitlements; sourceTree = "<group>"; };
+		E6D4F7F5C326C88AE62F017B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		59DD8D14A15F85FF12F6B46C /* zzuu-sshWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = zzuu-sshWidgets.entitlements; sourceTree = "<group>"; };
+		E31526B2C08F31E5B0B39BC1 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
+		80136DAF5365549F2142CA60 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
+		229EF2E5BCB3287D5BCD3D79 /* zzuu-sshWidgets.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = zzuu-sshWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		1FF241916856F751D382071E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1D2CD0E935A158D2204F585D /* libsqlite3.tbd in Frameworks */,
+				C936982215979E127800683A /* libz.tbd in Frameworks */,
+				8708D20AD7886559DA701529 /* SwiftTerm in Frameworks */,
+				ED4E598719732E26F8E162C8 /* NIO in Frameworks */,
+				DD53FE15BBDC42512A71B004 /* NIOCore in Frameworks */,
+				33FC62DECB69F4C744B69589 /* NIOPosix in Frameworks */,
+				019EB3D3ACEE3422A8A773C0 /* Crypto in Frameworks */,
+				D654BC0186A792A90F8EBE38 /* Citadel in Frameworks */,
+				E17055033D3599E7F671F8C4 /* Logging in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		A30821D43D8E7F6A56C7198B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				67D2A07DE195CD9B13EF2A65 /* WidgetKit.framework in Frameworks */,
+				8196BF88D5F0572689C8D6C1 /* SwiftUI.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		1A3C43BE12A99D1D0AC5A34C = {
+			isa = PBXGroup;
+			children = (
+				F9C73D99B72A5F08FBC32FC9,
+				93E7DF867EE54DBE628C469B,
+				743CB435043E3BA9A71F82F5,
+				59C856C792BA5E6EE730555B /* zzuu-sshWidgets */,
+			);
+			sourceTree = "<group>";
+		};
+		F9C73D99B72A5F08FBC32FC9 /* zzuu-ssh */ = {
+			isa = PBXGroup;
+			children = (
+				0AE1C52007EE22C1D4D76507,
+				CAC7CC9F1AC9D70BAA650CD7,
+				C96A0156FEE78B5C3D5E56EC,
+				0565B228F23EDA819818E041,
+				76F74372912602C1E98EC68E,
+				5ABF5BC36D7287C0B3B69F75,
+				E59C5CE22F53A63BD350175A,
+				0369BA04EA8F60DA93F17054,
+				07085BF5B144E2A34E70BF39,
+				99DC24BEC20197EFB1A0423A /* Services */,
+				B798CCC65E6AB8E14CCB98FC /* Resources */,
+				F93739A5195542473D3E66B3 /* Info.plist */,
+				767B7BDCE379E9319E33145A /* zzuu-ssh.entitlements */,
+			);
+			name = zzuu-ssh;
+			path = zzuu-ssh;
+			sourceTree = "<group>";
+		};
+		0565B228F23EDA819818E041 /* Theme */ = {
+			isa = PBXGroup;
+			children = (
+				52BE2DCC50E3A98606EEA24B,
+			);
+			name = Theme;
+			path = Theme;
+			sourceTree = "<group>";
+		};
+		76F74372912602C1E98EC68E /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				D940B415D27EB5D3E178A367,
+				7A41FF7E0F5034B4907AEFD3,
+			);
+			name = Models;
+			path = Models;
+			sourceTree = "<group>";
+		};
+		5ABF5BC36D7287C0B3B69F75 /* Storage */ = {
+			isa = PBXGroup;
+			children = (
+				16537679911F653C76056451,
+				1418F95443A0EB9726D0F2D3,
+				961E4B3DA7AA4D760E5DD395,
+			);
+			name = Storage;
+			path = Storage;
+			sourceTree = "<group>";
+		};
+		E59C5CE22F53A63BD350175A /* SSH */ = {
+			isa = PBXGroup;
+			children = (
+				826352543924770BD22ACCF1,
+				D755F9C1E3DA45AC407B81AB,
+				B17ED666081A778D627F3550,
+				E0F260BF599BBE9510DCE050,
+				4A9C98350EE553281491AF14,
+				E9EFBD85BE0FD02D44F5F20A,
+			);
+			name = SSH;
+			path = SSH;
+			sourceTree = "<group>";
+		};
+		0369BA04EA8F60DA93F17054 /* Local */ = {
+			isa = PBXGroup;
+			children = (
+				ED270BA6798845063E0A3F5B,
+			);
+			name = Local;
+			path = Local;
+			sourceTree = "<group>";
+		};
+		07085BF5B144E2A34E70BF39 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				F84B2A6B8D0C2DEE5FF7E8D5,
+				124973D6701C7D5BA5D75F05,
+				42AD89755050720574A90C56,
+				2A9E62ED1792F120AC17A3AF,
+				572D2E21C18130FCC806E61E,
+				42B2B64EE2C080015330F54F,
+				3B890DCA331F904F7655A975,
+				270294D7AD3271490869905F /* AccessoryBarCustomizer.swift */,
+				BADFA912EB8AFB6C682D44AF /* FilePreviewView.swift */,
+				06D59CD53426A09978FE6C29 /* JumpHostConfigView.swift */,
+				67EDC54BA641F5D2A399A929 /* KeyManagementView.swift */,
+				3FA3080F4D4763B888F96BD7 /* LockView.swift */,
+				0DF868FF2C9390C61F073801 /* PortForwardingView.swift */,
+				2F04A33BD15E37C868CC2E85 /* ProcessListView.swift */,
+				E244D27384E42DCE9E0819EC /* QuickConnectBar.swift */,
+				C0F8E70D5B594AC53D2D9F9A /* QuickInstallView.swift */,
+				70F7316A89698E3A56582522 /* SFTPDualPaneView.swift */,
+				98D5AD780E57441E63EAE691 /* SFTPTextEditorView.swift */,
+				A2597E16C8B742A28A15F99B /* SSHConfigImportView.swift */,
+				A252D91753C1428F3A43F74D /* ServerDetailView.swift */,
+				2334CAB1AAEA94747D88E2B5 /* ServerStatusView.swift */,
+				7AAD1020E1BE41C49A878B21 /* SessionTabBar.swift */,
+				C3EA269D676AB263C8DD72A4 /* SnippetPickerView.swift */,
+				419CE19DF23E034A4046F4EB /* SplitTerminalView.swift */,
+				68AA23C3918C0DB10C15CF35 /* StatusAlertSettingsView.swift */,
+				5C1D0D2CC47B16390FD28920 /* TerminalContainerView.swift */,
+				DE89B2A53A4A5D5E4A9535F5 /* TerminalRecordingPlayerView.swift */,
+				007BF9B590E2D9DC0E491BE5 /* TerminalSearchBar.swift */,
+				08EEC24040A407D1E0EB0617 /* TerminalThemePickerView.swift */,
+				AFF83B37485CDEBCE683797C /* TmuxSessionView.swift */,
+				0E9C8C98F1C49CAEC2427609 /* TransferQueueView.swift */,
+			);
+			name = Views;
+			path = Views;
+			sourceTree = "<group>";
+		};
+		93E7DF867EE54DBE628C469B /* ish */ = {
+			isa = PBXGroup;
+			children = (
+				39573E84C28A9C2227C8168A,
+				C4C4BC93351741B4B99680EF,
+			);
+			name = ish;
+			path = ish;
+			sourceTree = "<group>";
+		};
+		C4C4BC93351741B4B99680EF /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				9942C902CF6679E4485637BB,
+				B6B49FC5E222F59CA28FF109,
+				2ABBE6C318D4A3A4E2ABCA69,
+				F09C20CA30F3FFF3D99BC4D0,
+				3725F63B1F5D4AA87A5FCFD5,
+				A5033091E2389CC7F782AF0B,
+				7656EA33B668ADC80CB53C9A,
+				6EC52065AA0D2CE96F77BA3E,
+				6F08BE47B549AB734E06CB6F,
+				8FA764DC014239874AB3859C,
+				ACCB30E335187A3D01C31A33,
+				76890490651F11B2246DDA21,
+				C0BDC96044F0C6F46B14D18F,
+				29E1674BDC8662E3819C52E7,
+				A7BAC5A5FD41D8B9D2883D4D,
+			);
+			name = Sources;
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		743CB435043E3BA9A71F82F5 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				54E435CA2FF73CD5EF346F13 /* zzuu-ssh.app */,
+				229EF2E5BCB3287D5BCD3D79 /* zzuu-sshWidgets.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+
+		99DC24BEC20197EFB1A0423A /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				BA4502B2C5F436B4C9FEAA4E /* ActivityLogStore.swift */,
+				67EABEACDAE03EF2C6AD376D /* BiometricLock.swift */,
+				B766EDF1A0BD95191CA475DA /* CloudSyncService.swift */,
+				0FFCC92F33F67A8F4841244E /* ConnectionHealthMonitor.swift */,
+				79A3422B78DF4A58EDA9C436 /* DeepLinkStore.swift */,
+				87441EAF9777584B024BBBA5 /* EncryptedBackupService.swift */,
+				73752AA54ABA2702501AC1A7 /* EnvironmentDetector.swift */,
+				91B3D1D1A72D5EDAB7C318BC /* GeoIPService.swift */,
+				9DF90C10757C15C935E8DADE /* JumpHostStore.swift */,
+				327AA2F7BC5F6BC6ACA9FCEF /* KeyGenerator.swift */,
+				EA80D8D61B1B51DA9529E2FA /* PortForwardingService.swift */,
+				0DBFAC7E5316AC25B8FCF0B3 /* QuickInstallService.swift */,
+				CEC588E9C96B309278E974DF /* SSHConfigImporter.swift */,
+				84CA018A3ADBD69F50C61E8D /* ServerImportExport.swift */,
+				C6B9C1D860A11C86AC0A64C7 /* ServerStatusService.swift */,
+				A37DE2945F449AD18199AA88 /* ServerTransferService.swift */,
+				FE4237DA1A0B192412E7D8C4 /* SnippetStore.swift */,
+				B0134562FD238B40A9B6F425 /* SpotlightIndexer.swift */,
+				77625D4F72E8CDF738624C34 /* StatusAlertService.swift */,
+				293FAF541817479EE7BD3392 /* TerminalFontManager.swift */,
+				A08178DF75C31942120E0A89 /* TerminalRecorder.swift */,
+				A27BC0DC190B22BCF579D040 /* TerminalSessionStore.swift */,
+				9DC616A621E853CEC3BD7E22 /* TerminalThemeService.swift */,
+				DC09CBDD8C6AB96CC97FABBA /* TmuxService.swift */,
+				D47E40A653CE6EA69DC14D58 /* TransferQueue.swift */,
+			);
+			name = Services;
+			path = Services;
+			sourceTree = "<group>";
+		};
+		B798CCC65E6AB8E14CCB98FC /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				842EAD71E7270F208125BFD9 /* dbip-country-lite.csv */,
+			);
+			name = Resources;
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		59C856C792BA5E6EE730555B /* zzuu-sshWidgets */ = {
+			isa = PBXGroup;
+			children = (
+				9CAAB4ABD31E0C64D02E88A8 /* ZZUUSSHWidgets.swift */,
+				1A20AE8A6ABBF5C12CFF7B80 /* ServerStatusWidget.swift */,
+				3C6D70AB902475BFAD00FCF3 /* WidgetServerCache.swift */,
+				E6D4F7F5C326C88AE62F017B /* Info.plist */,
+				59DD8D14A15F85FF12F6B46C /* zzuu-sshWidgets.entitlements */,
+			);
+			name = zzuu-sshWidgets;
+			path = zzuu-sshWidgets;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		984B130EBF677B549022FC39 /* zzuu-ssh */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 60CE42E77C36089CE22976A9 /* Build configuration list for PBXNativeTarget "zzuu-ssh" */;
+			buildPhases = (
+				B02D7E319C85353F31606D5C /* Sources */,
+				1FF241916856F751D382071E /* Frameworks */,
+				9D197C6C3CCB3B2F8C8E4985 /* Resources */,
+				F960F5E1B5F5643D5AD8FD88 /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				0B5531AAF43F94DD4CD36C72 /* PBXTargetDependency */,
+			);
+			name = zzuu-ssh;
+			packageProductDependencies = (
+				0903D8EFE0BB6DF0BD2FC32C /* SwiftTerm */,
+				A1B4C3BB0E858E706365CB5B /* NIO */,
+				84EE4E94CDF801EF21170FA4 /* NIOCore */,
+				C139B59F2BFD15EBCDF93B1D /* NIOPosix */,
+				7917464E6488AD2681EDFBA6 /* Crypto */,
+				490EC12B510D5E7B9FA0D708 /* Citadel */,
+				8916EA591146E558493C9A31 /* Logging */,
+			);
+			productName = zzuu-ssh;
+			productReference = 54E435CA2FF73CD5EF346F13 /* zzuu-ssh.app */;
+			productType = "com.apple.product-type.application";
+		};
+
+		C87FFC74BC67837878ED5702 /* zzuu-sshWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 6606731C6840A810E89D3107 /* Build configuration list for PBXNativeTarget "zzuu-sshWidgets" */;
+			buildPhases = (
+				602BE6A38F016321E27E4832 /* Sources */,
+				A30821D43D8E7F6A56C7198B /* Frameworks */,
+				F7EF8C79F6425C2D080824C7 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = zzuu-sshWidgets;
+			productName = zzuu-sshWidgets;
+			productReference = 229EF2E5BCB3287D5BCD3D79 /* zzuu-sshWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		E5793D283C92F35CD37EB87B /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					984B130EBF677B549022FC39 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					C87FFC74BC67837878ED5702 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = 5F149F3BE571011D439C236A /* Build configuration list for PBXProject "zzuu-ssh" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = zh-Hans;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+				"zh-Hans",
+			);
+			mainGroup = 1A3C43BE12A99D1D0AC5A34C;
+			packageReferences = (
+				D0BE07C64274F54E50FFF5F7 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
+				154B43E08727F0622E1DD97B /* XCRemoteSwiftPackageReference "swift-nio" */,
+				88A7A26953688EDCD897CA64 /* XCRemoteSwiftPackageReference "swift-crypto" */,
+				6590451DDD043CB6B6074F93 /* XCRemoteSwiftPackageReference "Citadel" */,
+				B01C1BF05FA252DF955D973A /* XCRemoteSwiftPackageReference "swift-log" */,
+			);
+			productRefGroup = 743CB435043E3BA9A71F82F5 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				984B130EBF677B549022FC39 /* zzuu-ssh */,
+				C87FFC74BC67837878ED5702 /* zzuu-sshWidgets */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		9D197C6C3CCB3B2F8C8E4985 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				09799154045B29A1858E6AFA /* Assets.xcassets in Resources */,
+				C54F63E1E28574A0B9B51772 /* alpine-rootfs.zip in Resources */,
+				CD7C17069A35484B4C744415 /* dbip-country-lite.csv in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		F7EF8C79F6425C2D080824C7 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B02D7E319C85353F31606D5C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FC18682EAE7B35F5022042A9 /* zzuu-sshApp.swift in Sources */,
+				2F14AD8C8741F310C698F29C /* MistGlass.swift in Sources */,
+				75B10690667A5FBFA44434BD /* Server.swift in Sources */,
+				458FEE197F22B12899CBACF9 /* AppSettings.swift in Sources */,
+				8BF235B8643E727EF19CA049 /* ServerStore.swift in Sources */,
+				7EEA0252B6A24C91755F0428 /* KeychainStore.swift in Sources */,
+				CFF3E8F9CA15C31027AEDBAC /* HostKeyStore.swift in Sources */,
+				4ECA999AE8E75F02B9E143AF /* SSHConnectionManager.swift in Sources */,
+				4F37AF9C0E77EB5F5F660E50 /* SSHShellSession.swift in Sources */,
+				17D76809FECC0DCD44B2E34A /* SFTPClient.swift in Sources */,
+				B92A732F5AE28E391B52FCB4 /* SFTPModels.swift in Sources */,
+				679742E9BD46D32E29524505 /* OpenSSHKeyParser.swift in Sources */,
+				BF0B6E885E5C168FB662BD64 /* TerminalDataSource.swift in Sources */,
+				1D27E3EDBF267B269FA962B0 /* LocalTerminalManager.swift in Sources */,
+				E2BACE4F780E3505E92A3355 /* ContentView.swift in Sources */,
+				D9A69421CF228B042BDE2D77 /* ServerListView.swift in Sources */,
+				145CCB2AD0F9FEAB87CF370A /* AddServerView.swift in Sources */,
+				5DCB5502F3AB204B6F8D47D6 /* TerminalPageView.swift in Sources */,
+				F72E611913CF95ED6747E5BF /* SFTPBrowserView.swift in Sources */,
+				EDE319E615EE55A10D252D85 /* SettingsView.swift in Sources */,
+				7DF367EE3F53B5D4E6176EDF /* LocalTerminalView.swift in Sources */,
+				351AB74DC9C66F14E2704D65 /* ISHRuntime.swift in Sources */,
+				0FFB72AACDFB0CB45F2B48D3 /* RootfsManager.swift in Sources */,
+				198E10F506837C4615E3A81E /* ISHSession.swift in Sources */,
+				974C380211C82995463166F3 /* ISHKernel.m in Sources */,
+				BECEF273DC695AA42A9115BB /* ISHShellExecutor.m in Sources */,
+				253004948A7A21949C4DBA00 /* ISHFakefsMeta.m in Sources */,
+				202566B69A16242B47FC176A /* ISHCrashHandler.m in Sources */,
+				25FF3AF951815311F5EF0C04 /* ISHResourceGovernor.m in Sources */,
+				47608E1C0E848A835606B3B8 /* ISHZip.m in Sources */,
+				D8F04E96C6A8241815B9C773 /* AccessoryBarCustomizer.swift in Sources */,
+				3A2D909D4A01DD9B4696DD9B /* FilePreviewView.swift in Sources */,
+				CA697C59BF145AB0BC79EE05 /* JumpHostConfigView.swift in Sources */,
+				958F439883036BA68FEFB483 /* KeyManagementView.swift in Sources */,
+				0820E3C5D800D6173A90D0AE /* LockView.swift in Sources */,
+				0BB52B85372953A9909E9DAC /* PortForwardingView.swift in Sources */,
+				1D8B361B9B8AB7B94B22F310 /* ProcessListView.swift in Sources */,
+				62E7116ECE938335FB894092 /* QuickConnectBar.swift in Sources */,
+				DF0A98993CA9B6E8DB421AB2 /* QuickInstallView.swift in Sources */,
+				39DB48975048141D8182E4DE /* SFTPDualPaneView.swift in Sources */,
+				F47E66C56B8706D1C4D1CB59 /* SFTPTextEditorView.swift in Sources */,
+				C28B5177215C88D2B6F04BE6 /* SSHConfigImportView.swift in Sources */,
+				9BE4638890898AB74C0889DE /* ServerDetailView.swift in Sources */,
+				6DB645363F91F2494EC53146 /* ServerStatusView.swift in Sources */,
+				6C7766317D950FB99CC35E00 /* SessionTabBar.swift in Sources */,
+				4562FE5431D1C97F08751DF2 /* SnippetPickerView.swift in Sources */,
+				52735AB2EF901793EBC5081F /* SplitTerminalView.swift in Sources */,
+				2BDE29DF48647A76D42F419B /* StatusAlertSettingsView.swift in Sources */,
+				1C1CE1950F9BF530314EACF6 /* TerminalContainerView.swift in Sources */,
+				FBD0009E4A2ADFC2B2D50B45 /* TerminalRecordingPlayerView.swift in Sources */,
+				CF8B8EF6F6BC156E99DEFB02 /* TerminalSearchBar.swift in Sources */,
+				AD8B851865622D6DCD772453 /* TerminalThemePickerView.swift in Sources */,
+				046346371061909185B08D70 /* TmuxSessionView.swift in Sources */,
+				4A7BD38CD79F3475D316039D /* TransferQueueView.swift in Sources */,
+				9934583F5F8A8D52A1BEB604 /* ActivityLogStore.swift in Sources */,
+				4494B58B832821F465CD1E3D /* BiometricLock.swift in Sources */,
+				12F395B031275F20F9AE4D12 /* CloudSyncService.swift in Sources */,
+				1BD6003CE2236D9D0B8272F4 /* ConnectionHealthMonitor.swift in Sources */,
+				CE6AAA2E3B13DBF586A4031E /* DeepLinkStore.swift in Sources */,
+				54431BC749DCA48E459E609B /* EncryptedBackupService.swift in Sources */,
+				E9C810829D4C21F86B4B810A /* EnvironmentDetector.swift in Sources */,
+				D4D3427695484E89AAE56F47 /* GeoIPService.swift in Sources */,
+				2772528EE0B0740A1B48E931 /* JumpHostStore.swift in Sources */,
+				07C3539279F4C1F1579FC283 /* KeyGenerator.swift in Sources */,
+				734A4F67029F36F7E57AFEEA /* PortForwardingService.swift in Sources */,
+				B2EA22FA43347F20B69ABDE2 /* QuickInstallService.swift in Sources */,
+				0AF71144763B11BEF7895D01 /* SSHConfigImporter.swift in Sources */,
+				DD2D14A2CCA78CC9E0538037 /* ServerImportExport.swift in Sources */,
+				5A4E1CB8A4EEA969AFDBFB15 /* ServerStatusService.swift in Sources */,
+				29B2D4CB5C734624D0BC94D3 /* ServerTransferService.swift in Sources */,
+				73A67C80E11B87E534DE25CB /* SnippetStore.swift in Sources */,
+				F86727B3C5DF4C7BAE275F0F /* SpotlightIndexer.swift in Sources */,
+				D1AEA591773974D7A2526179 /* StatusAlertService.swift in Sources */,
+				7F194DAB19A6B3438D8FEC4B /* TerminalFontManager.swift in Sources */,
+				C6E5F7B01BFD364DC3B29D82 /* TerminalRecorder.swift in Sources */,
+				8BABD3C34EE745ED6DE7AE71 /* TerminalSessionStore.swift in Sources */,
+				BA6B2AFFE565F674C0E5CC13 /* TerminalThemeService.swift in Sources */,
+				BA1F41A50D241868218A732E /* TmuxService.swift in Sources */,
+				01C193A0F9F509189894BAE7 /* TransferQueue.swift in Sources */,
+				55CC5E9A85974D45CEEB38F7 /* WidgetServerCache.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		602BE6A38F016321E27E4832 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D9CC6F33982985E7C4A19B5B /* ZZUUSSHWidgets.swift in Sources */,
+				93B7ED80C1416E608FF363DC /* ServerStatusWidget.swift in Sources */,
+				5E4225F07D594E76B13E15F7 /* WidgetServerCache.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		67BC7967402E6B1728F9DB95 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		BB2F6E3F415946B3A831DCB5 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		C4783D88377CB50E9CE99883 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_ENTITLEMENTS = zzuu-ssh/zzuu-ssh.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = zzuu-ssh/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = me.zzuu.zzuu-ssh;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/zzuu-ssh/IShArtifacts/include",
+					"$(SRCROOT)/zzuu-ssh/IShArtifacts/include/ish",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/zzuu-ssh/IShArtifacts/lib",
+				);
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"GUEST_ARM64=1",
+					"ISH_INTERNAL=1",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lish_emu",
+					"-lish",
+					"-lfakefs",
+					"-lsqlite3",
+					"-lz",
+					"-lresolv",
+					"-force_load",
+					"$(SRCROOT)/zzuu-ssh/IShArtifacts/lib/libish_aot.a",
+				);
+				SWIFT_OBJC_BRIDGING_HEADER = "ish/ISHBridgingHeader.h";
+				CLANG_ENABLE_OBJC_ARC = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		FFC89C27EDB97D346D26C022 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_ENTITLEMENTS = zzuu-ssh/zzuu-ssh.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = zzuu-ssh/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = me.zzuu.zzuu-ssh;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/zzuu-ssh/IShArtifacts/include",
+					"$(SRCROOT)/zzuu-ssh/IShArtifacts/include/ish",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/zzuu-ssh/IShArtifacts/lib",
+				);
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"GUEST_ARM64=1",
+					"ISH_INTERNAL=1",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lish_emu",
+					"-lish",
+					"-lfakefs",
+					"-lsqlite3",
+					"-lz",
+					"-lresolv",
+					"-force_load",
+					"$(SRCROOT)/zzuu-ssh/IShArtifacts/lib/libish_aot.a",
+				);
+				SWIFT_OBJC_BRIDGING_HEADER = "ish/ISHBridgingHeader.h";
+				CLANG_ENABLE_OBJC_ARC = YES;
+			};
+			name = Release;
+		};
+		770945837AF792744DEE41FC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = zzuu-sshWidgets/zzuu-sshWidgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = zzuu-sshWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = me.zzuu.zzuu-ssh.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		C9BF757819B0821390C4E3BA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = zzuu-sshWidgets/zzuu-sshWidgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = zzuu-sshWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = me.zzuu.zzuu-ssh.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5F149F3BE571011D439C236A /* Build configuration list for PBXProject "zzuu-ssh" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				67BC7967402E6B1728F9DB95 /* Debug */,
+				BB2F6E3F415946B3A831DCB5 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		60CE42E77C36089CE22976A9 /* Build configuration list for PBXNativeTarget "zzuu-ssh" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C4783D88377CB50E9CE99883 /* Debug */,
+				FFC89C27EDB97D346D26C022 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+
+		6606731C6840A810E89D3107 /* Build configuration list for PBXNativeTarget "zzuu-sshWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				770945837AF792744DEE41FC /* Debug */,
+				C9BF757819B0821390C4E3BA /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		D0BE07C64274F54E50FFF5F7 /* XCRemoteSwiftPackageReference "SwiftTerm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm";
+			requirement = {
+				branch = main;
+				kind = branch;
+			};
+		};
+		154B43E08727F0622E1DD97B /* XCRemoteSwiftPackageReference "swift-nio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-nio";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.81.0;
+			};
+		};
+		88A7A26953688EDCD897CA64 /* XCRemoteSwiftPackageReference "swift-crypto" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-crypto";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 3.12.3;
+			};
+		};
+
+		6590451DDD043CB6B6074F93 /* XCRemoteSwiftPackageReference "Citadel" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/orlandos-nl/Citadel";
+			requirement = {
+				kind = exact;
+				version = 0.12.1;
+			};
+		};
+		B01C1BF05FA252DF955D973A /* XCRemoteSwiftPackageReference "swift-log" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-log";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		0903D8EFE0BB6DF0BD2FC32C /* SwiftTerm */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D0BE07C64274F54E50FFF5F7 /* XCRemoteSwiftPackageReference "SwiftTerm" */;
+			productName = SwiftTerm;
+		};
+		A1B4C3BB0E858E706365CB5B /* NIO */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 154B43E08727F0622E1DD97B /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIO;
+		};
+		84EE4E94CDF801EF21170FA4 /* NIOCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 154B43E08727F0622E1DD97B /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOCore;
+		};
+		C139B59F2BFD15EBCDF93B1D /* NIOPosix */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 154B43E08727F0622E1DD97B /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOPosix;
+		};
+		7917464E6488AD2681EDFBA6 /* Crypto */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 88A7A26953688EDCD897CA64 /* XCRemoteSwiftPackageReference "swift-crypto" */;
+			productName = Crypto;
+		};
+
+		490EC12B510D5E7B9FA0D708 /* Citadel */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 6590451DDD043CB6B6074F93 /* XCRemoteSwiftPackageReference "Citadel" */;
+			productName = Citadel;
+		};
+		8916EA591146E558493C9A31 /* Logging */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B01C1BF05FA252DF955D973A /* XCRemoteSwiftPackageReference "swift-log" */;
+			productName = Logging;
+		};
+/* End XCSwiftPackageProductDependency section */
+
+	};
+	rootObject = E5793D283C92F35CD37EB87B /* Project object */;
+}
