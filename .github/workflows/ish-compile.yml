@@ -353,9 +353,9 @@ jobs:
         timeout-minutes: 60
         run: |
           set -euo pipefail
-          # No -scheme: the repo has no shared scheme yet (no
-          # zzuu-ssh.xcodeproj/xcshareddata/), so the target is named
-          # directly. -destination generic/platform=iOS + arm64 device
+          # Shared scheme zzuu-ssh.xcscheme (added run 8: xcodebuild
+          # requires -scheme when -derivedDataPath is given).
+          # -destination generic/platform=iOS + arm64 device
           # build only (the iSH module does not support the simulator).
           # CODE_SIGNING_ALLOWED=NO is the whole signing story: the
           # pbxproj says CODE_SIGN_STYLE = Automatic, but with signing
@@ -370,7 +370,7 @@ jobs:
           # real code/dependency error, not a missing-file one.
           # 第 11 轮 N07：旧注释“须先加文件否则本步预期变红”已过期。)
           xcodebuild -project zzuu-ssh.xcodeproj \
-            -target zzuu-ssh \
+            -scheme zzuu-ssh \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
