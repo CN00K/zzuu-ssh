@@ -252,7 +252,7 @@ jobs:
           # A minimal entry point that touches the module's public API, so
           # the link actually resolves Swift -> ObjC symbols instead of
           # linking dead objects.
-          cat > "$RUNNER_TEMP/ish-link-main.swift" <<'EOF'
+          cat > "$RUNNER_TEMP/main.swift" <<'EOF'
           import Foundation
           let runtime = ISHRuntime.shared
           print("ish link check: phase =", runtime.status["phase"] ?? "?")
@@ -267,7 +267,7 @@ jobs:
             -I "$ISH_ARTIFACTS_DIR/include/ish" \
             -Xcc -DGUEST_ARM64=1 -Xcc -DISH_INTERNAL=1 \
             ish/Sources/ISHRuntime.swift ish/Sources/RootfsManager.swift ish/Sources/ISHSession.swift \
-            "$RUNNER_TEMP/ish-link-main.swift" \
+            "$RUNNER_TEMP/main.swift" \
             build/obj/*.o \
             -L "$ISH_ARTIFACTS_DIR/lib" \
             -lish_emu -lish -lfakefs -lsqlite3 -lz -lresolv \
