@@ -1003,8 +1003,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/orlandos-nl/Citadel";
 			requirement = {
-				kind = exact;
-				version = 0.12.1;
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.12.1;
 			};
 		};
 		B01C1BF05FA252DF955D973A /* XCRemoteSwiftPackageReference "swift-log" */ = {
