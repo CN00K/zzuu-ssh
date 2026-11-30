@@ -53,7 +53,7 @@ struct AddServerView: View {
         store.groupedServers.keys.filter { !$0.isEmpty }.sorted()
     }
 
-    private var body: some View {
+    var body: some View {
         NavigationStack {
             Form {
                 Section("服务器") {

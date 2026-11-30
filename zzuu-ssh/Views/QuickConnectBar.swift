@@ -22,12 +22,17 @@ struct QuickConnectTarget {
     var port: Int
 }
 
+/// 快连解析失败的错误：只带一句中文提示，直接显示在栏下。
+struct QuickConnectError: Error {
+    let message: String
+}
+
 enum QuickConnectParser {
     /// 解析失败返回中文提示（直接显示在栏下），成功返回目标。
-    static func parse(_ input: String) -> Result<QuickConnectTarget, String> {
+    static func parse(_ input: String) -> Result<QuickConnectTarget, QuickConnectError> {
         var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
-            return .failure("请输入地址，例如 root@1.2.3.4:22。")
+            return .failure(QuickConnectError(message: "请输入地址，例如 root@1.2.3.4:22。"))
         }
         // "ssh://user@host:22" 这类复制来的地址：去前缀、去尾部斜杠。
         if let schemeRange = text.range(of: "://") {
@@ -35,7 +40,7 @@ enum QuickConnectParser {
         }
         text = text.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !text.contains(" ") else {
-            return .failure("地址里不能有空格。")
+            return .failure(QuickConnectError(message: "地址里不能有空格。"))
         }
 
         // 用户名：第一个 "@" 之前；没有 "@" 时默认 root。
@@ -44,15 +49,15 @@ enum QuickConnectParser {
         if let atIndex = text.firstIndex(of: "@") {
             let userPart = String(text[..<atIndex])
             guard !userPart.isEmpty else {
-                return .failure("用户名不能为空，例如 root@1.2.3.4。")
+                return .failure(QuickConnectError(message: "用户名不能为空，例如 root@1.2.3.4。"))
             }
             guard !userPart.contains("@"), !userPart.contains(":") else {
-                return .failure("用户名格式不对。")
+                return .failure(QuickConnectError(message: "用户名格式不对。"))
             }
             username = userPart
             hostPort = String(text[text.index(after: atIndex)...])
             guard !hostPort.isEmpty else {
-                return .failure("主机不能为空。")
+                return .failure(QuickConnectError(message: "主机不能为空。"))
             }
         }
 
@@ -61,17 +66,17 @@ enum QuickConnectParser {
         var port = 22
         if hostPort.hasPrefix("[") {
             guard let close = hostPort.firstIndex(of: "]") else {
-                return .failure("IPv6 地址请写成 [::1]:22 的形式。")
+                return .failure(QuickConnectError(message: "IPv6 地址请写成 [::1]:22 的形式。"))
             }
             host = String(hostPort[hostPort.index(after: hostPort.startIndex)..<close])
             let rest = String(hostPort[hostPort.index(after: close)...])
             if !rest.isEmpty {
                 guard rest.hasPrefix(":") else {
-                    return .failure("端口请写在 ] 后面，例如 [::1]:22。")
+                    return .failure(QuickConnectError(message: "端口请写在 ] 后面，例如 [::1]:22。"))
                 }
                 let portText = String(rest.dropFirst())
                 guard let parsed = parsePort(portText) else {
-                    return .failure("端口必须是 1–65535 之间的数字。")
+                    return .failure(QuickConnectError(message: "端口必须是 1–65535 之间的数字。"))
                 }
                 port = parsed
             }
@@ -79,12 +84,12 @@ enum QuickConnectParser {
             // 冒号多于一个且没加方括号：多半是裸 IPv6，提示加方括号。
             let colonCount = hostPort.filter { $0 == ":" }.count
             guard colonCount == 1 else {
-                return .failure("IPv6 地址请用方括号，例如 [::1]:22。")
+                return .failure(QuickConnectError(message: "IPv6 地址请用方括号，例如 [::1]:22。"))
             }
             let parts = hostPort.split(separator: ":", omittingEmptySubsequences: false)
             host = String(parts[0])
             guard let parsed = parsePort(String(parts[1])) else {
-                return .failure("端口必须是 1–65535 之间的数字。")
+                return .failure(QuickConnectError(message: "端口必须是 1–65535 之间的数字。"))
             }
             port = parsed
         } else {
@@ -92,10 +97,10 @@ enum QuickConnectParser {
         }
 
         guard !host.isEmpty else {
-            return .failure("主机不能为空。")
+            return .failure(QuickConnectError(message: "主机不能为空。"))
         }
         guard !host.contains("/") else {
-            return .failure("主机里不能有 /，只输 user@host:port。")
+            return .failure(QuickConnectError(message: "主机里不能有 /，只输 user@host:port。"))
         }
         return .success(QuickConnectTarget(username: username, host: host, port: port))
     }
@@ -156,8 +161,8 @@ struct QuickConnectBar: View {
 
     private func connectTapped() {
         switch QuickConnectParser.parse(input) {
-        case .failure(let message):
-            hint = message
+        case .failure(let error):
+            hint = error.message
         case .success(let target):
             hint = nil
             // 密码用完即清：栏里不留密码明文；Keychain 里那份按临时 id 存，

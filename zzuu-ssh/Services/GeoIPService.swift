@@ -240,7 +240,7 @@ final class OfflineGeoIPProvider: GeoIPProvider {
 
     /// 支持 "::" 压缩与完整 8 组两种写法；不支持 IPv4 映射（::ffff:1.2.3.4）
     /// 这种边缘写法，遇到返回 nil（走在线备选）。
-    static func parseIPv6(_ string: String) -> IPv6Address? {
+    fileprivate static func parseIPv6(_ string: String) -> IPv6Address? {
         let s = string.lowercased()
         guard s.contains(":") else { return nil }
         // "::" 最多出现一次；先按它切成前后两段。

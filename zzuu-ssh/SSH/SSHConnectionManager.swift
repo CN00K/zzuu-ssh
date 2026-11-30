@@ -30,6 +30,7 @@
 import Citadel
 import CryptoKit
 import Foundation
+import NIOCore
 import Logging
 import NIOSSH
 import SwiftData
@@ -281,7 +282,7 @@ public final class SSHConnectionManager {
     // MARK: 公开接口（签名与 v1 完全一致）
 
     /// 连服务器并开一个交互式 shell 会话。调用方持有返回的会话，用完调 `close()`。
-    public func connect(server: Server) async throws -> SSHShellSession {
+    func connect(server: Server) async throws -> SSHShellSession {
         // 第 4 轮审计 C-06：先在 MainActor 上拍快照，往下只传快照。
         let snapshot = await MainActor.run { ServerSnapshot(server) }
         let client = try await connectCitadelClient(to: snapshot)
@@ -297,7 +298,7 @@ public final class SSHConnectionManager {
 
     /// 连服务器并开一个 SFTP 客户端（每次新建一条独立连接，与终端连接分开）。
     /// 调用方持有返回的客户端，用完调 `close()`。
-    public func openSFTP(server: Server) async throws -> SFTPClient {
+    func openSFTP(server: Server) async throws -> SFTPClient {
         // 第 4 轮审计 C-06：先在 MainActor 上拍快照，往下只传快照。
         let snapshot = await MainActor.run { ServerSnapshot(server) }
         let client = try await connectCitadelClient(to: snapshot)
@@ -324,7 +325,7 @@ public final class SSHConnectionManager {
     ///   非 0 不抛错，退出码正常返回（Citadel 的缓冲版 executeCommand 会抛
     ///   CommandFailed，这里刻意不用它，见 runExecStream）。
     /// - 无状态：每次调用都是全新连接，可多台服务器并发调（v4 批量命令直接用它）。
-    public func exec(
+    func exec(
         server: Server,
         command: String,
         onOutput: ((Data) -> Void)? = nil,
