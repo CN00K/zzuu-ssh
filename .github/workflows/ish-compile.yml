@@ -330,12 +330,15 @@ jobs:
           # from db-ip and expands it; the bundle needs the plain
           # .csv (GeoIPService reads it from Bundle.main, and the
           # pbxproj reference stays .csv).
-          # (第 11 轮 N02) 只在 .gz 不存在/为空时下载：上一步刚从 .b64
-          # 还原出可用的 .gz（已验：解出 732,796 行，与 2026-11 版一致），
-          # 无条件覆盖等于 db-ip 一次不可达就让构建白白变红。还原出的
-          # .gz 与下载版是否为同一 release 以内容核过（行数一致）。
+          # Resources/ is not in the repo (the .csv/.gz/.b64 are all
+          # excluded from the push, and git does not track empty
+          # directories), so create it first or curl has nowhere
+          # to write.
+          mkdir -p zzuu-ssh/Resources
+          # (第 11 轮 N02) 只在 .gz 不存在/为空时下载：无条件覆盖等于
+          # db-ip 一次不可达就让构建白白变红。
           # (第 12 轮 R12-X2) 再加一道有效性检查：条件只查了“存在且非空”，
-          # 若还原出的 .gz 非空但损坏，gunzip 直接失败变红；先测一次，
+          # 若 .gz 非空但损坏，gunzip 直接失败变红；先测一次，
           # 坏了就重下（第 12 轮回归里记的缺口，概率极低，单独决策补上）。
           if [ ! -s zzuu-ssh/Resources/dbip-country-lite.csv.gz ]; then
             curl -fL -o zzuu-ssh/Resources/dbip-country-lite.csv.gz \
