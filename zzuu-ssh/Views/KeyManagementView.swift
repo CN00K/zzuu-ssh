@@ -98,7 +98,7 @@ struct KeyManagementView: View {
                 Image(systemName: "key.fill")
                     .foregroundStyle(Color.mistAccent)
             }
-            Text("创建于 \(record.createdAt.formatted(date: .numeric, time: .short))")
+            Text("创建于 \(record.createdAt.formatted(date: .numeric, time: .shortened))")
                 .font(.caption)
                 .foregroundStyle(Color.mistSecondaryText)
             Text(record.fingerprint)
@@ -199,7 +199,7 @@ private struct KeyDetailView: View {
                         }
                     }
                 }
-                Text("创建于 \(record.createdAt.formatted(date: .numeric, time: .short))")
+                Text("创建于 \(record.createdAt.formatted(date: .numeric, time: .shortened))")
                     .font(.caption)
                     .foregroundStyle(Color.mistSecondaryText)
             }

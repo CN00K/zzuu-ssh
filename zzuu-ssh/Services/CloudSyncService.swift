@@ -402,7 +402,7 @@ final class CloudSyncService {
             if remoteMod > (lastSynced[key] ?? .distantPast) {
                 // 远端更新：整条覆盖（含 lastConnectedAt 等全部字段）。
                 updateServer(server, from: remoteRecord)
-                store.update(server)
+                store.update(server: server)
                 if let secretRecord = snapshot.secrets[server.id] {
                     let ok = applySecret(secretRecord, to: server, syncKey: syncKey)
                     noteSecretDecryptable(ok, serverID: server.id)

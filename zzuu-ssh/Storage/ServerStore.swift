@@ -235,7 +235,7 @@ final class ServerStore {
     }
 
     /// 字段已在 @Model 对象上改好，这里只负责落盘
-    func update(_ server: Server) {
+    func update(server: Server) {
         // (第 7 轮 M-02) 改名/改地址后缓存里的旧名字/旧地址要等下次轮询
         // 成功才被覆盖，在此之前小组件显示的是错的名字。名字/地址变了
         // 就删掉旧缓存条目，下次轮询重建（只删变了的，不动其他字段）。
@@ -391,7 +391,7 @@ final class ServerStore {
     /// 连接成功后调用：记最后连接时间，标记为可达
     /// v3 同步：不记钩子——连接状态不是配置改动，lastConnectedAt 只在下次
     /// 配置推送时顺带上云 / 拉取时按 LWW 整条覆盖，不为每次连接单独推一次。
-    func touchConnected(_ server: Server) {
+    func touchConnected(server: Server) {
         server.lastConnectedAt = Date()
         server.lastKnownReachable = true
         save()
@@ -403,7 +403,7 @@ final class ServerStore {
 
     /// 连接失败后调用：标记为不可达（不改最后连接时间）
     /// v3 同步：不记钩子，理由同 touchConnected。
-    func markUnreachable(_ server: Server) {
+    func markUnreachable(server: Server) {
         server.lastKnownReachable = false
         save()
     }

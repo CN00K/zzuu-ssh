@@ -111,10 +111,8 @@ struct SSHConfigImportView: View {
                                         }
                                     }
                                 }
-                                .toggleStyle(.checkbox)
-                                // 注意：v3 CI 编译时核对 .checkbox 在 iOS 17 上可用
-                                // （ToggleStyle.checkbox 是 iOS 17 新增；若不可用，
-                                // 改回默认开关样式，不影响导入逻辑）。
+                                // ToggleStyle.checkbox 是 macOS 专用，iOS 上不可用
+                                // （v3 CI 已核实），用默认开关样式，不影响导入逻辑。
                             }
                         } header: {
                             Text("待导入的服务器")

@@ -167,7 +167,7 @@ private struct AddPortForwardRuleView: View {
                 if let errorMessage {
                     Section {
                         Text(errorMessage)
-                            .foregroundStyle(.mistDanger)
+                            .foregroundStyle(Color.mistDanger)
                     }
                 }
             }

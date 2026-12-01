@@ -149,18 +149,18 @@ struct JumpHostPickerView: View {
         .navigationBarTitleDisplayMode(.inline)
         .overlay {
             if servers.isEmpty {
-                ContentUnavailableView(
-                    "还没有服务器",
-                    systemImage: "server.rack",
-                    description: Text("先添加一台服务器，再为它设置跳板机。"),
+                ContentUnavailableView {
+                    Label("还没有服务器", systemImage: "server.rack")
+                } description: {
+                    Text("先添加一台服务器，再为它设置跳板机。")
+                } actions: {
                     // 第 5 轮 U-17：空态只有文案没有入口，内联“添加服务器”按钮。
-                    actions: {
-                        Button("添加服务器") {
-                            showAddServer = true
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.mistAccent)
-                    })
+                    Button("添加服务器") {
+                        showAddServer = true
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.mistAccent)
+                }
             }
         }
         .sheet(isPresented: $showAddServer) {

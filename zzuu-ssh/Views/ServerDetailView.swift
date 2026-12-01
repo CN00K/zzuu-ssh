@@ -108,19 +108,8 @@ struct ServerDetailView: View {
         .onDisappear {
             statusService.stopPolling()
         }
-        .onChange(of: scenePhase) { _, phase in
-            // (第 9 轮 H-02) 切后台即停、回前台即启，同卡片墙。
-            if phase == .background {
-                statusService.stopPolling()
-            } else if phase == .active {
-                statusService.startPolling(server: server)
-            }
-        }
-        .onChange(of: styleSelection) { _, newStyle in
-            server.styleName = newStyle.rawValue
-            store.update(server: server)
-            log("样式改为“\(newStyle.label)”")
-        }
+        .onChange(of: scenePhase) { _, phase in handleScenePhase(phase) }
+        .onChange(of: styleSelection) { _, newStyle in handleStyleSelection(newStyle) }
         .alert("重启服务器", isPresented: $showRebootConfirm) {
             Button("重启", role: .destructive) {
                 Task { await runDangerAction(kind: .reboot) }
@@ -151,6 +140,22 @@ struct ServerDetailView: View {
         .navigationDestination(isPresented: $showProcesses) {
             ProcessListView(server: server)
         }
+    }
+
+    /// 场景切换处理（第 17 轮：从 body 抽出，缓解类型推断超时）。
+    private func handleScenePhase(_ phase: ScenePhase) {
+        // (第 9 轮 H-02) 切后台即停、回前台即启，同卡片墙。
+        if phase == .background {
+            statusService.stopPolling()
+        } else if phase == .active {
+            statusService.startPolling(server: server)
+        }
+    }
+
+    private func handleStyleSelection(_ newStyle: ServerStyle) {
+        server.styleName = newStyle.rawValue
+        store.update(server: server)
+        log("样式改为“\(newStyle.label)”")
     }
 
     // MARK: - 头部：logo + 地址 + 样式（U10）
