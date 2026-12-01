@@ -297,7 +297,9 @@ EOF
     # ls 彩色输出：本地终端的 bash 是非登录交互 shell，只读 /etc/bash/bashrc，
     # 而 bashrc 会 source /etc/bash/*.sh，所以颜色配置放在这里；登录 shell
     # 读上面的 /etc/profile（已加 ls 别名）。服务器上的 ls 有颜色就是因为
-    # 它带了 --color=auto，本地之前两边都没有。
+    # 它带了 --color=auto，本地之前两边都没有。/etc/bash/ 是 bash 包安装时
+    # 才建的，configure 时还不存在，先建目录再写文件。
+    mkdir -p "$rootfs_data/etc/bash"
     cat > "$rootfs_data/etc/bash/ls-color.sh" << 'EOF'
 # ls 彩色输出（目录、链接、可执行文件、压缩包、图片按类型着色）
 alias ls='ls --color=auto'
