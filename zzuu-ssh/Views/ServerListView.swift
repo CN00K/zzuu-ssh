@@ -247,21 +247,11 @@ struct ServerListView: View {
             }
             .onChange(of: lock.isUnlocked) { _, unlocked in
                 if unlocked {
-                    consumeDeepLink(deepLink.pendingServerID)
-                    // (第 8 轮 M-03) 锁着时暂存的连接失败/指纹请求，解锁后
-                    // 在这里补消费——以前只补消费了 pendingServerID，
-                    // 三个中转位锁着时被消费函数直接吃掉，确认框会 armed 在
-                    // LockView 下面。
-                    consumeConnectError(deepLink.pendingConnectError)
-                    consumeHostKeyRequest(deepLink.pendingHostKeyRequest)
-                    consumeMismatchRequest(deepLink.pendingMismatchRequest)
+                    consumePendingDeepLinkRequests()
                 }
             }
             .onAppear {
-                consumeDeepLink(deepLink.pendingServerID)
-                consumeConnectError(deepLink.pendingConnectError)
-                consumeHostKeyRequest(deepLink.pendingHostKeyRequest)
-                consumeMismatchRequest(deepLink.pendingMismatchRequest)
+                consumePendingDeepLinkRequests()
             }
             .sheet(isPresented: $showAdd) {
                 AddServerView(server: nil)
@@ -755,6 +745,18 @@ struct ServerListView: View {
     /// 服务器已被删时只清中转位，不弹框。
     /// (第 8 轮 M-03) 补锁分支（同上）；(第 8 轮 M-04) host/port 用中转里
     /// 失败时拍的快照，不用消费时重查的当前值。
+    /// (第 19 轮) 从 body 抽出：onChange(of: lock.isUnlocked) 与 onAppear
+    /// 里重复的 4 个消费调用，缓解类型推断超时。
+    /// (第 8 轮 M-03) 锁着时暂存的连接失败/指纹请求，解锁后在这里补消费——
+    /// 以前只补消费了 pendingServerID，三个中转位锁着时被消费函数直接吃掉，
+    /// 确认框会 armed 在 LockView 下面。
+    private func consumePendingDeepLinkRequests() {
+        consumeDeepLink(deepLink.pendingServerID)
+        consumeConnectError(deepLink.pendingConnectError)
+        consumeHostKeyRequest(deepLink.pendingHostKeyRequest)
+        consumeMismatchRequest(deepLink.pendingMismatchRequest)
+    }
+
     /// (第 18 轮) 内联 Binding 抽出：body 类型推断超时，6 处同款一次全抽。
     private var deleteServerAlertBinding: Binding<Bool> {
         Binding(get: { pendingDeleteServer != nil }, set: { if !$0 { pendingDeleteServer = nil } })

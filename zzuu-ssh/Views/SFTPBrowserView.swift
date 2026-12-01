@@ -309,23 +309,7 @@ struct SFTPBrowserView: View {
             cachedFilteredSortedEntries = computeFilteredSortedEntries()
         }
         .onDisappear {
-            // (第 10 轮 N-05) 取消“下载到本地”的轮询 Task：以前离页后它继续
-            // 轮询到任务结束或 1 小时兜底。只取消轮询不够——队列里的下载
-            // 本身也要停（transferQueue.cancel），否则下载继续跑、临时文件
-            // 残留；这与本页已有的行为一致：离页关连接、中断传输
-            // （见上方警告条，onDisappear 关连接后进行中任务本就会失败）。
-            for (taskID, pollTask) in downloadPollTasks {
-                pollTask.cancel()
-                transferQueue.cancel(id: taskID)
-            }
-            downloadPollTasks.removeAll()
-            // 关闭页时关 SFTP 连接，并把队列的 client 引用清掉
-            // （队列里的进行中任务会因 client 为 nil 而失败，不会野指针）。
-            // 第 4 轮审计 C-05：sftp 引用本身也要清掉，否则重进时
-            // openAndLoad 的“sftp != nil”重入守卫会误判（拿着已关的旧连接）。
-            transferQueue.sftpClient = nil
-            sftp?.close()
-            sftp = nil
+            handleDisappear()
         }
         .fileImporter(
             isPresented: $showUploadImporter,
@@ -484,6 +468,27 @@ struct SFTPBrowserView: View {
         } message: {
             Text(uploadError ?? "")
         }
+    }
+
+    /// (第 19 轮) 从 body 抽出：onDisappear 的清理闭包，缓解类型推断超时。
+    private func handleDisappear() {
+        // (第 10 轮 N-05) 取消“下载到本地”的轮询 Task：以前离页后它继续
+        // 轮询到任务结束或 1 小时兜底。只取消轮询不够——队列里的下载
+        // 本身也要停（transferQueue.cancel），否则下载继续跑、临时文件
+        // 残留；这与本页已有的行为一致：离页关连接、中断传输
+        // （见上方警告条，onDisappear 关连接后进行中任务本就会失败）。
+        for (taskID, pollTask) in downloadPollTasks {
+            pollTask.cancel()
+            transferQueue.cancel(id: taskID)
+        }
+        downloadPollTasks.removeAll()
+        // 关闭页时关 SFTP 连接，并把队列的 client 引用清掉
+        // （队列里的进行中任务会因 client 为 nil 而失败，不会野指针）。
+        // 第 4 轮审计 C-05：sftp 引用本身也要清掉，否则重进时
+        // openAndLoad 的“sftp != nil”重入守卫会误判（拿着已关的旧连接）。
+        transferQueue.sftpClient = nil
+        sftp?.close()
+        sftp = nil
     }
 
     /// (第 18 轮) 内联 Binding 抽出：body 类型推断超时，8 处同款一次全抽。
