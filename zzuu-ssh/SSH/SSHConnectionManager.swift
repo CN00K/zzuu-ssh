@@ -354,7 +354,7 @@ public final class SSHConnectionManager {
         return try await withThrowingTaskGroup(of: (output: String, exitCode: Int).self) { group in
             group.addTask {
                 try Task.checkCancellation()
-                let client = try await connectCitadelClient(to: snapshot)
+                let client = try await self.connectCitadelClient(to: snapshot)
                 do {
                     // 建连回来后（Citadel 若不响应取消，建连可能在取消后
                     // 仍返回一个 client）：先核对取消再跑流，别让已取消的

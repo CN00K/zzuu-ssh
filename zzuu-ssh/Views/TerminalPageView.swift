@@ -439,11 +439,11 @@ struct TerminalPageView: View {
         .sheet(isPresented: $bridge.showServerPicker) {
             ServerPickerSheet(
                 onPickServer: { picked in
-                    sessionStore?.open(server: picked)
+                    Task { try? await sessionStore?.open(server: picked) }
                     bridge.showServerPicker = false
                 },
                 onPickLocal: {
-                    sessionStore?.openLocal()
+                    Task { try? await sessionStore?.openLocal() }
                     bridge.showServerPicker = false
                 },
                 sessionStoreAvailable: sessionStore != nil,

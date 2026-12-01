@@ -266,14 +266,14 @@ struct LocalTerminalView: View {
     /// （167MB zip，数分钟）以前全程只有一个静态 spinner。只在 starting
     /// 态订阅，启动结束（成功/失败/取消）就取消；全仓没有其他订阅者。
     private func beginRuntimeProgress() {
-        ISHRuntime.shared.onStatusChange = { [weak self] status in
+        ISHRuntime.shared.onStatusChange = { status in
             guard let phase = status["phase"] as? String else { return }
-            self?.statusText = self?.phaseText(phase) ?? ""
+            self.statusText = self.phaseText(phase)
         }
-        ISHRuntime.shared.onLogEntry = { [weak self] entry in
+        ISHRuntime.shared.onLogEntry = { entry in
             guard let line = entry["line"] as? String,
                   line.hasPrefix("rootfs 安装进度") else { return }
-            self?.statusText = line
+            self.statusText = line
         }
     }
 

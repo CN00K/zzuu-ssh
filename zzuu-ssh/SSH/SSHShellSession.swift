@@ -273,15 +273,16 @@ public final class SSHShellSession: TerminalDataSource {
         environment: [SSHChannelRequestEvent.EnvironmentRequest]
     ) async throws {
         // v3 CI 核对：fork 的 PseudoTerminalRequest 初始化器参数
-        //（wantReply / term / 宽高 / 像素宽高）是否与 v1 用的一致；
-        // v1 没传 terminalModes，这里也不传（默认空）。
+        //（wantReply / term / 宽高 / 像素宽高 / terminalModes）；
+        // terminalModes 是必填参数，传空映射 = 不设特殊终端模式，用服务器默认。
         let request = SSHChannelRequestEvent.PseudoTerminalRequest(
             wantReply: true,
             term: "xterm-256color",
             terminalCharacterWidth: cols,
             terminalRowHeight: rows,
             terminalPixelWidth: 0,
-            terminalPixelHeight: 0)
+            terminalPixelHeight: 0,
+            terminalModes: SSHTerminalModes([:]))
         // 门禁已过：withPTY 标 `@available(macOS 15.0, *)`，按 Swift 官方
         // 文档 `*` 表示其余所有平台可用，iOS 17 可调；最终以 v3 CI 编译为准。
         try await client.withPTY(request, environment: environment) { [weak self] inbound, writer in

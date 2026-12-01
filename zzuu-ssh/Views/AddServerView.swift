@@ -306,7 +306,7 @@ struct AddServerView: View {
                     return
                 }
             }
-            store.add(server: server)
+            store.add(server)
         }
         dismiss()
     }

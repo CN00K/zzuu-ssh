@@ -6,10 +6,20 @@
 //  那时 environment 还没建好。
 import Foundation
 
+/// (第 18 轮) 小组件“连接”的主机指纹请求：元组不能遵循 Equatable，
+/// `.onChange(of:)` 要求值是 Equatable，所以用 struct 装。
+/// host / port 是失败当时的快照（第 8 轮 M-04）。
+struct HostKeyRequest: Equatable {
+    let serverID: UUID
+    let host: String
+    let port: Int
+    let fingerprint: String
+    let keyString: String
+}
+
 @Observable
 final class DeepLinkStore {
     static let shared = DeepLinkStore()
-
     /// 小组件点“状态”进来的服务器 id；消费后置 nil。
     var pendingServerID: UUID?
 
@@ -28,12 +38,12 @@ final class DeepLinkStore {
     /// 用户点“信任”的时间窗口里，服务器可能在另一入口被改了地址；
     /// 保存时必须用快照值，不能用消费时重查的当前值，否则会把 key
     /// 存到错主机上（旧主机下次仍弹未知主机，新主机被错误信任）。
-    var pendingHostKeyRequest: (serverID: UUID, host: String, port: Int, fingerprint: String, keyString: String)?
+    var pendingHostKeyRequest: HostKeyRequest?
 
     /// (第 7 轮 M-03) 小组件“连接”遇到主机指纹变化时暂存的警告请求；
     /// 列表页消费后置 nil，交给现有的 pendingMismatch 警告框（F18）。
     /// (第 8 轮 M-04) host / port 同上，是失败当时的快照。
-    var pendingMismatchRequest: (serverID: UUID, host: String, port: Int, fingerprint: String, keyString: String)?
+    var pendingMismatchRequest: HostKeyRequest?
 
     private init() {}
 }

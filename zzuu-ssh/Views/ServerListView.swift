@@ -283,14 +283,11 @@ struct ServerListView: View {
                     )
                 }
             }
-            .alert("删除服务器", isPresented: Binding(
-                get: { pendingDeleteServer != nil },
-                set: { if !$0 { pendingDeleteServer = nil } }
-            )) {
+            .alert("删除服务器", isPresented: deleteServerAlertBinding) {
                 Button("删除", role: .destructive) {
                     if let server = pendingDeleteServer {
                         // ServerStore.delete 同时清 Keychain 与 host key。
-                        store.delete(server: server)
+                        store.delete(server)
                     }
                     pendingDeleteServer = nil
                 }
@@ -300,10 +297,7 @@ struct ServerListView: View {
                     Text("确定删除“\(server.displayTitle)”吗？保存的密码/密钥和主机指纹会一并清除，此操作不可恢复。")
                 }
             }
-            .alert("主机指纹确认", isPresented: Binding(
-                get: { pendingHostKey != nil },
-                set: { if !$0 { pendingHostKey = nil } }
-            )) {
+            .alert("主机指纹确认", isPresented: hostKeyAlertBinding) {
                 Button("信任") {
                     if let pending = pendingHostKey {
                         // (第 8 轮 M-04) 用失败时拍的 host/port 快照存 key，
@@ -324,10 +318,7 @@ struct ServerListView: View {
                     Text("首次连接该主机，请核对指纹：\n\(pending.fingerprint)")
                 }
             }
-            .alert("主机密钥已变化", isPresented: Binding(
-                get: { pendingMismatch != nil },
-                set: { if !$0 { pendingMismatch = nil } }
-            )) {
+            .alert("主机密钥已变化", isPresented: mismatchAlertBinding) {
                 Button("仍信任并更新") {
                     if let pending = pendingMismatch {
                         // 用户已在弹窗里对照过旧/新指纹：一步把新 key 存下再重连。
@@ -348,10 +339,7 @@ struct ServerListView: View {
                     Text("“\(pending.server.displayTitle)”的主机密钥变了（可能是中间人，也可能是服务器重装）。\n旧指纹：\(pending.oldFingerprint)\n新指纹：\(pending.newFingerprint)")
                 }
             }
-            .alert("连接失败", isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { if !$0 { errorMessage = nil } }
-            )) {
+            .alert("连接失败", isPresented: connectErrorAlertBinding) {
                 Button("好", role: .cancel) { errorMessage = nil }
             } message: {
                 Text(errorMessage ?? "")
@@ -385,18 +373,12 @@ struct ServerListView: View {
             } message: {
                 Text("这个加密备份需要口令才能打开。口令不对会提示，请重新输入。")
             }
-            .alert("备份", isPresented: Binding(
-                get: { backupMessage != nil },
-                set: { if !$0 { backupMessage = nil } }
-            )) {
+            .alert("备份", isPresented: backupAlertBinding) {
                 Button("好", role: .cancel) { backupMessage = nil }
             } message: {
                 Text(backupMessage ?? "")
             }
-            .alert("已复制", isPresented: Binding(
-                get: { duplicatedServerName != nil },
-                set: { if !$0 { duplicatedServerName = nil } }
-            )) {
+            .alert("已复制", isPresented: duplicatedAlertBinding) {
                 Button("好", role: .cancel) { duplicatedServerName = nil }
             } message: {
                 Text("已复制为“\(duplicatedServerName ?? "")”。密码/私钥没有跟着复制，连接前请先编辑补填密码。")
@@ -773,7 +755,32 @@ struct ServerListView: View {
     /// 服务器已被删时只清中转位，不弹框。
     /// (第 8 轮 M-03) 补锁分支（同上）；(第 8 轮 M-04) host/port 用中转里
     /// 失败时拍的快照，不用消费时重查的当前值。
-    private func consumeHostKeyRequest(_ request: (serverID: UUID, host: String, port: Int, fingerprint: String, keyString: String)?) {
+    /// (第 18 轮) 内联 Binding 抽出：body 类型推断超时，6 处同款一次全抽。
+    private var deleteServerAlertBinding: Binding<Bool> {
+        Binding(get: { pendingDeleteServer != nil }, set: { if !$0 { pendingDeleteServer = nil } })
+    }
+
+    private var hostKeyAlertBinding: Binding<Bool> {
+        Binding(get: { pendingHostKey != nil }, set: { if !$0 { pendingHostKey = nil } })
+    }
+
+    private var mismatchAlertBinding: Binding<Bool> {
+        Binding(get: { pendingMismatch != nil }, set: { if !$0 { pendingMismatch = nil } })
+    }
+
+    private var connectErrorAlertBinding: Binding<Bool> {
+        Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
+    }
+
+    private var backupAlertBinding: Binding<Bool> {
+        Binding(get: { backupMessage != nil }, set: { if !$0 { backupMessage = nil } })
+    }
+
+    private var duplicatedAlertBinding: Binding<Bool> {
+        Binding(get: { duplicatedServerName != nil }, set: { if !$0 { duplicatedServerName = nil } })
+    }
+
+    private func consumeHostKeyRequest(_ request: HostKeyRequest?) {
         guard let request else { return }
         guard lock.isUnlocked || !lock.isEnabled else { return }
         deepLink.pendingHostKeyRequest = nil
@@ -785,7 +792,7 @@ struct ServerListView: View {
     /// 旧指纹从 Keychain 里读出来给用户对照（同 connect(to:) 的做法）。
     /// (第 8 轮 M-03) 补锁分支；(第 8 轮 M-04) host/port 用快照，旧指纹的
     /// 查找也用快照地址——指纹变了的那台主机就是快照地址上的那台。
-    private func consumeMismatchRequest(_ request: (serverID: UUID, host: String, port: Int, fingerprint: String, keyString: String)?) {
+    private func consumeMismatchRequest(_ request: HostKeyRequest?) {
         guard let request else { return }
         guard lock.isUnlocked || !lock.isEnabled else { return }
         deepLink.pendingMismatchRequest = nil

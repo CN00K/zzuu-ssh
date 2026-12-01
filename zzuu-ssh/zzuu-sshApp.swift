@@ -98,9 +98,9 @@ struct zzuu_sshApp: App {
                                 case .unknownHostKey(let fingerprint, let keyString):
                                     // (第 8 轮 M-04) host/port 一并写进中转：
                                     // 失败当时的快照，消费与保存都用它。
-                                    DeepLinkStore.shared.pendingHostKeyRequest = (server.id, server.host, server.port, fingerprint, keyString)
+                                    DeepLinkStore.shared.pendingHostKeyRequest = HostKeyRequest(serverID: server.id, host: server.host, port: server.port, fingerprint: fingerprint, keyString: keyString)
                                 case .hostKeyMismatch(let fingerprint, let keyString):
-                                    DeepLinkStore.shared.pendingMismatchRequest = (server.id, server.host, server.port, fingerprint, keyString)
+                                    DeepLinkStore.shared.pendingMismatchRequest = HostKeyRequest(serverID: server.id, host: server.host, port: server.port, fingerprint: fingerprint, keyString: keyString)
                                 default:
                                     DeepLinkStore.shared.pendingConnectError = error.localizedDescription
                                 }

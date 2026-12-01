@@ -117,9 +117,9 @@ struct ContentView: View {
                     switch error {
                     case .unknownHostKey(let fingerprint, let keyString):
                         // (第 8 轮 M-04) host/port 一并写进中转（失败当时的快照）。
-                        deepLink.pendingHostKeyRequest = (server.id, server.host, server.port, fingerprint, keyString)
+                        deepLink.pendingHostKeyRequest = HostKeyRequest(serverID: server.id, host: server.host, port: server.port, fingerprint: fingerprint, keyString: keyString)
                     case .hostKeyMismatch(let fingerprint, let keyString):
-                        deepLink.pendingMismatchRequest = (server.id, server.host, server.port, fingerprint, keyString)
+                        deepLink.pendingMismatchRequest = HostKeyRequest(serverID: server.id, host: server.host, port: server.port, fingerprint: fingerprint, keyString: keyString)
                     default:
                         deepLink.pendingConnectError = error.localizedDescription
                     }

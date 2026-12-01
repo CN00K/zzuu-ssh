@@ -352,10 +352,7 @@ struct SFTPBrowserView: View {
                 try? FileManager.default.removeItem(at: item.url)
             }
         }
-        .sheet(isPresented: Binding(
-            get: { previewEntry != nil },
-            set: { if !$0 { previewEntry = nil } }
-        )) {
+        .sheet(isPresented: previewSheetBinding) {
             if let entry = previewEntry, let sftp {
                 FilePreviewView(
                     sftp: sftp,
@@ -370,10 +367,7 @@ struct SFTPBrowserView: View {
                 )
             }
         }
-        .sheet(isPresented: Binding(
-            get: { editEntry != nil },
-            set: { if !$0 { editEntry = nil } }
-        )) {
+        .sheet(isPresented: editSheetBinding) {
             if let entry = editEntry, let sftp {
                 SFTPTextEditorView(sftp: sftp, entry: entry) {
                     Task { await loadCurrentDirectory() }
@@ -406,18 +400,12 @@ struct SFTPBrowserView: View {
                 Text("把“\(entry.name)”（\(sizeText(for: entry))）从 \(server.displayTitle) 传到 \(target.displayTitle) 的 \(transferTargetPath)。手机当中转：先下载到临时文件再上传，传完自动清理。\(isLargeFile(entry) ? "\n文件较大（超过 10 MB），传输期间请保持本页打开。" : "")")
             }
         }
-        .alert("直传失败", isPresented: Binding(
-            get: { transferError != nil },
-            set: { if !$0 { transferError = nil } }
-        )) {
+        .alert("直传失败", isPresented: transferErrorBinding) {
             Button("好", role: .cancel) { transferError = nil }
         } message: {
             Text(transferError ?? "")
         }
-        .alert("改名", isPresented: Binding(
-            get: { renamingEntry != nil },
-            set: { if !$0 { renamingEntry = nil } }
-        )) {
+        .alert("改名", isPresented: renamingBinding) {
             TextField("新名称", text: $renameText)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -433,10 +421,7 @@ struct SFTPBrowserView: View {
                 Text("把“\(entry.name)”改名。")
             }
         }
-        .alert("删除", isPresented: Binding(
-            get: { deletingEntry != nil },
-            set: { if !$0 { deletingEntry = nil } }
-        )) {
+        .alert("删除", isPresented: deletingBinding) {
             Button("删除", role: .destructive) {
                 if let entry = deletingEntry {
                     deleteEntry(entry)
@@ -457,10 +442,7 @@ struct SFTPBrowserView: View {
         } message: {
             Text("确定删除选中的 \(selection.count) 项吗？此操作不可恢复。")
         }
-        .alert("主机指纹确认", isPresented: Binding(
-            get: { pendingHostKey != nil },
-            set: { if !$0 { pendingHostKey = nil } }
-        )) {
+        .alert("主机指纹确认", isPresented: hostKeyAlertBinding) {
             Button("信任") {
                 if let pending = pendingHostKey {
                     HostKeyStore.shared.save(
@@ -478,10 +460,7 @@ struct SFTPBrowserView: View {
                 Text("首次连接该主机，请核对指纹：\n\(pending.fingerprint)")
             }
         }
-        .alert("主机密钥已变化", isPresented: Binding(
-            get: { pendingMismatch != nil },
-            set: { if !$0 { pendingMismatch = nil } }
-        )) {
+        .alert("主机密钥已变化", isPresented: mismatchAlertBinding) {
             Button("仍信任并更新") {
                 if let pending = pendingMismatch {
                     // 用户已在弹窗里对照过旧/新指纹：一步把新 key 存下再重连。
@@ -500,14 +479,44 @@ struct SFTPBrowserView: View {
                 Text("主机密钥变了（可能是中间人，也可能是服务器重装）。\n旧指纹：\(pending.oldFingerprint)\n新指纹：\(pending.newFingerprint)")
             }
         }
-        .alert("上传失败", isPresented: Binding(
-            get: { uploadError != nil },
-            set: { if !$0 { uploadError = nil } }
-        )) {
+        .alert("上传失败", isPresented: uploadErrorBinding) {
             Button("好", role: .cancel) { uploadError = nil }
         } message: {
             Text(uploadError ?? "")
         }
+    }
+
+    /// (第 18 轮) 内联 Binding 抽出：body 类型推断超时，8 处同款一次全抽。
+    private var previewSheetBinding: Binding<Bool> {
+        Binding(get: { previewEntry != nil }, set: { if !$0 { previewEntry = nil } })
+    }
+
+    private var editSheetBinding: Binding<Bool> {
+        Binding(get: { editEntry != nil }, set: { if !$0 { editEntry = nil } })
+    }
+
+    private var transferErrorBinding: Binding<Bool> {
+        Binding(get: { transferError != nil }, set: { if !$0 { transferError = nil } })
+    }
+
+    private var renamingBinding: Binding<Bool> {
+        Binding(get: { renamingEntry != nil }, set: { if !$0 { renamingEntry = nil } })
+    }
+
+    private var deletingBinding: Binding<Bool> {
+        Binding(get: { deletingEntry != nil }, set: { if !$0 { deletingEntry = nil } })
+    }
+
+    private var hostKeyAlertBinding: Binding<Bool> {
+        Binding(get: { pendingHostKey != nil }, set: { if !$0 { pendingHostKey = nil } })
+    }
+
+    private var mismatchAlertBinding: Binding<Bool> {
+        Binding(get: { pendingMismatch != nil }, set: { if !$0 { pendingMismatch = nil } })
+    }
+
+    private var uploadErrorBinding: Binding<Bool> {
+        Binding(get: { uploadError != nil }, set: { if !$0 { uploadError = nil } })
     }
 
     // MARK: - 工具栏：传输队列入口
@@ -1420,7 +1429,7 @@ private struct RemoteFileDragModifier: ViewModifier {
                     let progress = Progress(totalUnitCount: 1)
                     Task {
                         guard let sftp else {
-                            completion(nil, NSError(
+                            completion(nil, false, NSError(
                                 domain: "me.zzuu.zzuu-ssh",
                                 code: -1,
                                 userInfo: [NSLocalizedDescriptionKey: "SFTP 未连接"]
@@ -1434,9 +1443,9 @@ private struct RemoteFileDragModifier: ViewModifier {
                                 .appendingPathComponent(UUID().uuidString + "-" + entry.name)
                             try await sftp.download(remotePath: entry.path, to: tempURL)
                             progress.completedUnitCount = 1
-                            completion(tempURL, nil)
+                            completion(tempURL, false, nil)
                         } catch {
-                            completion(nil, error as NSError)
+                            completion(nil, false, error as NSError)
                         }
                     }
                     return progress
