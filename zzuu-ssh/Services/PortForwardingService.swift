@@ -361,7 +361,7 @@ public final class PortForwardingService {
     }
 
     /// NWConnection → NIO Channel 的递归接收泵。
-    private static func pumpNWToSSH(bridge: ForwardConnection) {
+    private nonisolated static func pumpNWToSSH(bridge: ForwardConnection) {
         bridge.nwConnection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
             if let data, !data.isEmpty {
                 var buffer = ByteBufferAllocator().buffer(capacity: data.count)
