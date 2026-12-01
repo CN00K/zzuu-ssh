@@ -290,7 +290,18 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/bi
 alias ll='ls -la'
 alias la='ls -A'
 alias l='ls -CF'
+alias ls='ls --color=auto'
 alias grep='grep --color=auto'
+EOF
+
+    # ls 彩色输出：本地终端的 bash 是非登录交互 shell，只读 /etc/bash/bashrc，
+    # 而 bashrc 会 source /etc/bash/*.sh，所以颜色配置放在这里；登录 shell
+    # 读上面的 /etc/profile（已加 ls 别名）。服务器上的 ls 有颜色就是因为
+    # 它带了 --color=auto，本地之前两边都没有。
+    cat > "$rootfs_data/etc/bash/ls-color.sh" << 'EOF'
+# ls 彩色输出（目录、链接、可执行文件、压缩包、图片按类型着色）
+alias ls='ls --color=auto'
+export LS_COLORS='di=01;34:ln=01;36:so=01;35:pi=40;33:ex=01;32:bd=40;33;01:cd=40;33;01:or=40;31;01:mi=00:su=37;41:sg=30;43:ca=30;41:tw=30;42:ow=34;42:st=37;44:*.tar=01;31:*.tgz=01;31:*.zip=01;31:*.gz=01;31:*.bz2=01;31:*.xz=01:*.jpg=01;35:*.jpeg=01;35:*.png=01;35:*.gif=01;35:*.mp3=00;36:*.mp4=01;35'
 EOF
 
     cat > "$rootfs_data/etc/motd" << 'EOF'

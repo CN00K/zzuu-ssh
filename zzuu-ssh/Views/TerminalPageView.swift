@@ -1635,6 +1635,11 @@ private final class TerminalCoordinator: NSObject, TerminalViewDelegate, UIGestu
 
     @objc private func handleSwipeDown(_ gesture: UISwipeGestureRecognizer) {
         guard gesture.state == .ended else { return }
+        // 键盘弹着时下滑先收键盘，不走关闭流程（否则用户想收键盘却弹了停止确认框）。
+        if let view = terminalView, view.isFirstResponder {
+            view.resignFirstResponder()
+            return
+        }
         // U1：全屏时下滑先恢复全屏，不关闭会话。
         if settings.isTerminalFullscreen {
             settings.isTerminalFullscreen = false
