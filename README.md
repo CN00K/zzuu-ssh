@@ -1,25 +1,33 @@
 # zzuu-ssh
 
-自己开发的 iOS SSH 客户端（替代已下架的 SSH Term Pro）：远程 SSH + 本地 iSH 终端二合一。Swift + SwiftUI，iOS-only，全部功能免费，没有内购。
+zzuu-ssh 是一款面向 iOS 的 SSH 客户端，集远程 SSH 终端、SFTP 文件管理与本地 Linux 终端于一体。全部功能免费，无内购，无订阅。
 
-> 许可证：GPLv3。App 里带了 iSH（GPLv3），按要求整个 App 开源。
+## 功能
 
-## 目录
+- **远程终端**：连接服务器并使用交互式终端，支持密码与密钥登录、跳板机、端口转发。
+- **SFTP 文件管理**：浏览、上传、下载与编辑服务器上的文件，默认进入根目录。
+- **本地终端**：内置 Linux 环境，无需连接服务器即可在本机使用命令行。
+- **服务器管理**：服务器分组、连接状态查看、密钥管理、SSH 配置导入。
+- **终端体验**：120Hz 刷新、中文键盘输入、分屏与镜像输入。
 
-- `ish/` — 纯 Swift 的 iSH 模块（dsh-go 移植）：内核 0fd17a13 + Alpine 3.21 + AOT 6 张镜像；详见 `ish/README.md`
-- `.github/workflows/ish-compile.yml` — GitHub Actions：推代码就在 macOS runner 上编 iSH 模块（编库 + Swift typecheck + ObjC 编译 + 链接检查）
+## 系统要求
 
-## 用户要做的唯一一步
+- iOS 17 或更高版本
 
-在 GitHub 上新建仓库 **`CN00K/zzuu-ssh`**，**公开**（GPLv3 开源），建好后告诉小弟一声。
+## 安装
 
-推代码两种路（仓库建好后）：
+本项目不通过应用商店分发。请使用持续集成构建的未签名安装包进行侧载安装。
 
-1. **GitHub App**：在 App 安装里加上新仓库，然后走 push-files 推。
-2. **PAT Contents API**：现有的 PAT 只授权了 `CN00K/dsh-go` 一个仓库，得重新授权（给新仓库 Contents 读写）才能用——不要拿旧 token 硬推。
+## 构建
 
-## 状态
+推送代码后由持续集成自动构建：编译本地终端模块、类型检查、编译 App、打包未签名安装包并校验。
 
-- iSH 纯 Swift 转换已完成（`ish/`，还没编译过——等 CI 在 macOS 上编 + 真机验）。
-- 还没有 Xcode 工程 / App target：现在 CI 只证明模块能编、能链接，不是完整 App。
-- 不上架、软件自己用：代码放 GitHub 公开仓库，ESign 侧载自用，不花 $99/年开发者账号，不用备案，不推广，不用 TestFlight。
+## 目录结构
+
+- `zzuu-ssh/` — App 源码（Swift + SwiftUI）
+- `ish/` — 本地终端模块（纯 Swift 接口；内核版本 0fd17a13，Linux 根文件系统 3.21，AOT 预编译镜像 6 张；详见 `ish/README.md`）
+- `.github/workflows/ish-compile.yml` — 持续集成构建配置
+
+## 许可证
+
+本项目采用 GPLv3 许可证开源。
