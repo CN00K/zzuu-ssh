@@ -326,6 +326,28 @@ public final class SFTPClient {
         }
     }
 
+    // MARK: - 新建
+
+    /// 新建文件夹：单层 mkdir，父目录就是当前目录。
+    func createDirectory(at path: String) async throws {
+        do {
+            try await sftp.createDirectory(atPath: path)
+        } catch {
+            throw Self.mapCitadelError(error, path: path)
+        }
+    }
+
+    /// 新建空文件：以写方式打开后立即关闭，不写任何字节；不用 .truncate，
+    /// 万一目标已存在也不会清空原文件（重名由界面先拦）。
+    func createFile(at path: String) async throws {
+        do {
+            let file = try await sftp.openFile(filePath: path, flags: [.write, .create])
+            try await file.close()
+        } catch {
+            throw Self.mapCitadelError(error, path: path)
+        }
+    }
+
     // MARK: - 关闭
 
     /// 同步幂等：先关 SFTP 子系统再关 SSH 连接（顺序与 v1 相同）。

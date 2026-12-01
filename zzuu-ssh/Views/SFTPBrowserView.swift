@@ -24,6 +24,12 @@ enum SFTPDisplayMode {
     case grid
 }
 
+/// 新建种类：空文件 / 文件夹（标题直接用作新建确认框的标题）。
+enum CreateKind: String {
+    case file = "新建文件"
+    case directory = "新建文件夹"
+}
+
 struct SFTPBrowserView: View {
     let server: Server
 
@@ -50,6 +56,8 @@ struct SFTPBrowserView: View {
     @State private var renamingEntry: SFTPEntry?
     @State private var renameText = ""
     @State private var deletingEntry: SFTPEntry?
+    @State private var creatingKind: CreateKind?
+    @State private var createName = ""
     @State private var uploadError: String?
 
     // MARK: v2 状态
@@ -340,6 +348,22 @@ struct SFTPBrowserView: View {
                 .accessibilityLabel("排序与显示")
             }
             ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button("新建文件") {
+                        creatingKind = .file
+                        createName = ""
+                    }
+                    Button("新建文件夹") {
+                        creatingKind = .directory
+                        createName = ""
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("新建")
+                .disabled(sftp == nil)
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
                 Button { showUploadImporter = true } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
@@ -487,6 +511,20 @@ struct SFTPBrowserView: View {
                 Text("确定删除“\(entry.name)”吗？此操作不可恢复。")
             }
         }
+        .alert(creatingKind?.rawValue ?? "新建", isPresented: creatingBinding) {
+            TextField("名称", text: $createName)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("创建") {
+                if let kind = creatingKind {
+                    createEntry(kind: kind, name: createName)
+                }
+                creatingKind = nil
+            }
+            Button("取消", role: .cancel) { creatingKind = nil }
+        } message: {
+            Text(creatingKind == .directory ? "在当前目录新建一个文件夹。" : "在当前目录新建一个空文件。")
+        }
     }
 
     /// (第 20 轮) 从 body 抽出：fileImporter 的结果处理闭包，类型推断超时。
@@ -540,6 +578,10 @@ struct SFTPBrowserView: View {
 
     private var deletingBinding: Binding<Bool> {
         Binding(get: { deletingEntry != nil }, set: { if !$0 { deletingEntry = nil } })
+    }
+
+    private var creatingBinding: Binding<Bool> {
+        Binding(get: { creatingKind != nil }, set: { if !$0 { creatingKind = nil } })
     }
 
     private var hostKeyAlertBinding: Binding<Bool> {
@@ -1041,6 +1083,35 @@ struct SFTPBrowserView: View {
         Task {
             do {
                 try await sftp.delete(entry: entry)
+                await loadCurrentDirectory()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// 新建文件 / 文件夹：只在当前目录内建；同名先拦（mkdir 重名会报错，
+    /// open 已存在文件不加 .truncate 也不会清空，但直接报“已存在”更清楚）。
+    private func createEntry(kind: CreateKind, name: String) {
+        guard let sftp else { return }
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        // 与改名同一条规则：含 `/` 或是 `.`/`..` 时拦截，不让新建越出当前目录。
+        guard !name.contains("/"), name != ".", name != ".." else {
+            errorMessage = "名称不能包含 /，新建只在当前目录内进行。"
+            return
+        }
+        guard !entries.contains(where: { $0.name == name }) else {
+            errorMessage = "已存在同名文件或文件夹。"
+            return
+        }
+        let path = joinPath(currentPath, name)
+        Task {
+            do {
+                switch kind {
+                case .file: try await sftp.createFile(at: path)
+                case .directory: try await sftp.createDirectory(at: path)
+                }
                 await loadCurrentDirectory()
             } catch {
                 errorMessage = error.localizedDescription
