@@ -914,11 +914,12 @@ struct TerminalPageView: View {
         sendInput(Data(text.utf8))
     }
 
-    /// U19 下滑关闭会话：有会话仓库就关当前会话（容器负责后续页面），
-    /// 没有就走旧的 onClose（断开并返回）。
+    /// U19 下滑回主页面：服务器终端下滑只把容器滑下去（和顶上“‹ 服务器”
+    /// 按钮一致），会话不断、不关；本地终端没有会话仓库，走旧的 onClose
+    ///（断开并返回）。
     private func handleSwipeDown() {
-        if let store = sessionStore, let id = store.activeSessionID {
-            store.close(id: id)
+        if let store = sessionStore {
+            store.isContainerPresented = false
         } else {
             disconnectAndClose()
         }
