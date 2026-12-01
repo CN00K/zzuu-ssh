@@ -662,15 +662,16 @@ final class CloudSyncService {
         saving recordsToSave: [CKRecord],
         deleting recordIDsToDelete: [CKRecord.ID]
     ) async throws -> [CKRecord] {
-        // modifyRecords(saving:deleting:savePolicy:) async 版返回按 recordID
-        // 分组的字典 [CKRecord.ID: Result<CKRecord, Error>]（v3 CI 已核实，
-        // 不是 (savedRecords, deletedRecordIDs) 元组）；只取成功保存的记录。
+        // modifyRecords(saving:deleting:savePolicy:) async 版返回两个字典
+        // 组成的元组（v3 CI 已核实）：saveResults 是 [CKRecord.ID:
+        // Result<CKRecord, Error>]，deleteResults 是 [CKRecord.ID:
+        // Result<Void, Error>]；只取成功保存的记录。
         let results = try await privateDatabase().modifyRecords(
             saving: recordsToSave,
             deleting: recordIDsToDelete,
             savePolicy: .allKeys
         )
-        return results.values.compactMap { try? $0.get() }
+        return results.saveResults.values.compactMap { try? $0.get() }
     }
 
     // MARK: - Record 编解码（Server 全部字段，不含密码/私钥明文）

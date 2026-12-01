@@ -363,7 +363,7 @@ final class ServerStatusService {
     }
 
     /// 一段文字里的第一个数字（整数或小数），如 " 93.2" → 93.2。
-    private static func firstNumber(in text: String) -> Double? {
+    private nonisolated static func firstNumber(in text: String) -> Double? {
         var current = ""
         var foundDigit = false
         for ch in text {
@@ -380,7 +380,7 @@ final class ServerStatusService {
 
     /// 一段文字里的最后一个数字（整数或小数），如 "12% usr 80% " → 80。
     /// BusyBox 的 CPU 行用：idle 前面有 usr/sys/nic 好几个数，要最后一个。
-    private static func lastNumber(in text: String) -> Double? {
+    private nonisolated static func lastNumber(in text: String) -> Double? {
         var last: Double?
         var current = ""
         var foundDigit = false

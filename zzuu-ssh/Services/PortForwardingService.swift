@@ -21,6 +21,7 @@ import Citadel
 import Foundation
 import Network
 import NIO
+import NIOSSH
 import SwiftUI
 
 /// 一条本地端口转发规则。
@@ -315,11 +316,11 @@ public final class PortForwardingService {
                 // 里跑（event loop 线程），与 channelRead 同线程，跨线程无锁
                 // 读写的竞态也消失。需 CI 编译验证（initialize 闭包捕获可变
                 // bridge 变量的 Sendable 标注）。
-                let channel = try await client.createDirectTCPIPChannel(using: .directTCPIP(SSHChannelType.DirectTCPIP(
+                let channel = try await client.createDirectTCPIPChannel(using: SSHChannelType.DirectTCPIP(
                     targetHost: rule.remoteHost,
                     targetPort: rule.remotePort,
                     originatorAddress: try SocketAddress(ipAddress: "127.0.0.1", port: rule.localPort)
-                ))) { channel in
+                )) { channel in
                     // initialize：通道已装 DataToBufferCodec（Citadel 内部），
                     // handler 直接读写 ByteBuffer。
                     // 已核实（Citadel 0.12.1）：initialize 闭包是
