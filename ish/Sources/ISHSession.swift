@@ -126,11 +126,13 @@ public final class ISHSession {
   /// 的时序），只有 executeCommand 本身放后台队列跑；guest 若在 pid
   /// 赋值前进退出，通知先暂存（pendingExit），赋值时再按 pid 核对投递。
   public func start(command: [String] = ["/usr/bin/env", "LANG=C.UTF-8", "/bin/bash"], cols: Int = 80, rows: Int = 24) async throws {
-    // 主队列上的准备工作：守卫、handler、observer 注册（都在 spawn 之前）。
+    // 主队列上的准备工作：守卫、observer 注册（都在 spawn 之前）。
+    // 注意：输出 handler 不在这里注册——会话记录是 executeCommand 内部
+    // 才创建的，在此之前调 setPtyOutputHandler 会因查不到记录被静默丢弃
+    //（ISHKernel.m：if (!record) return;），终端收不到任何输出。
     try await MainActor.run {
       guard pid == nil else { throw ISHSessionError.alreadyStarted }
       guard !isClosed else { throw ISHSessionError.alreadyStarted }
-      kernel.setPtyOutputHandler({ [weak self] data in self?.onOutput?(data) }, forSession: id)
       // 退出观察者要在 spawn 之前就注册好（第 2 轮审计 #14）：guest 若瞬间退出，
       // 通知可能在 executeCommand 返回前就发出来，注册晚了会漏掉 onExit。
       // 闭包在投递时才读 self.pid（按 pid 过滤）；pid 没赋值时先暂存通知，
@@ -190,6 +192,17 @@ public final class ISHSession {
         throw ISHSessionError.alreadyStarted
       }
       pid = outPid
+      // 输出 handler 必须在这里注册（executeCommand 成功之后）：会话记录
+      // 是 executeCommand 内部创建的，在此之前调 setPtyOutputHandler 会
+      // 因查不到记录被静默丢弃（真机 bug：终端一片空白、打字没反应——输入
+      // 其实进了 bash，只是回显与输出没有任何投递目标，屏幕上什么都不显示）。
+      // guest 只能在 task_start 之后才开始输出，而 task_start 跑在
+      // executeCommand 返回之后，所以这里注册不会丢输出；再 drain 一次，
+      // 把注册前已进缓冲的字节也补出来（handler 与 drain 是同一缓冲的两种
+      // 视图，字节只会投递一次，不会重复，见 ISHKernel.h）。
+      kernel.setPtyOutputHandler({ [weak self] data in self?.onOutput?(data) }, forSession: id)
+      let buffered = kernel.drainOutput(forSession: id)
+      if !buffered.isEmpty { onOutput?(buffered) }
       // 暂存的提前退出：是本会话的就投递，不是就丢掉（别的会话的退出）。
       if let pending = pendingExit {
         pendingExit = nil
