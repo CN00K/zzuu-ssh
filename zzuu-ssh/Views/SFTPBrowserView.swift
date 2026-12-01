@@ -188,6 +188,89 @@ struct SFTPBrowserView: View {
     }
 
     var body: some View {
+        contentAlerts
+        .alert("批量删除", isPresented: $showBatchDeleteConfirm) {
+            Button("删除", role: .destructive) {
+                deleteSelectedEntries()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("确定删除选中的 \(selection.count) 项吗？此操作不可恢复。")
+        }
+        .alert("主机指纹确认", isPresented: hostKeyAlertBinding) {
+            Button("信任") {
+                if let pending = pendingHostKey {
+                    HostKeyStore.shared.save(
+                        key: pending.keyString,
+                        forHost: pending.host,
+                        port: pending.port
+                    )
+                    pendingHostKey = nil
+                    Task { await openAndLoad() }
+                }
+            }
+            Button("取消", role: .cancel) { pendingHostKey = nil }
+        } message: {
+            if let pending = pendingHostKey {
+                Text("首次连接该主机，请核对指纹：\n\(pending.fingerprint)")
+            }
+        }
+        .alert("主机密钥已变化", isPresented: mismatchAlertBinding) {
+            Button("仍信任并更新") {
+                if let pending = pendingMismatch {
+                    // 用户已在弹窗里对照过旧/新指纹：一步把新 key 存下再重连。
+                    HostKeyStore.shared.save(
+                        key: pending.newKeyString,
+                        forHost: pending.host,
+                        port: pending.port
+                    )
+                    pendingMismatch = nil
+                    Task { await openAndLoad() }
+                }
+            }
+            Button("取消", role: .cancel) { pendingMismatch = nil }
+        } message: {
+            if let pending = pendingMismatch {
+                Text("主机密钥变了（可能是中间人，也可能是服务器重装）。\n旧指纹：\(pending.oldFingerprint)\n新指纹：\(pending.newFingerprint)")
+            }
+        }
+        .alert("上传失败", isPresented: uploadErrorBinding) {
+            Button("好", role: .cancel) { uploadError = nil }
+        } message: {
+            Text(uploadError ?? "")
+        }
+    }
+
+    /// (第 21 轮) 从 body 抽出：双窗格远程内容区，body 根部类型推断超时。
+    private var paneContent: some View {
+        Group {
+            Group {
+                if isLoading {
+                    loadingState
+                } else if let errorMessage {
+                    errorState(message: errorMessage)
+                } else if filteredSortedEntries.isEmpty {
+                    // 搜不到时与空目录区分开：搜不到提示改关键词。
+                    if searchText.isEmpty {
+                        emptyState
+                    } else {
+                        noSearchResultState
+                    }
+                } else if displayMode == .list {
+                    entryList
+                } else {
+                    entryGrid
+                }
+            }
+            // U17：多选模式底部批量操作栏。
+            if isSelecting {
+                batchActionBar
+            }
+        }
+    }
+
+    /// (第 21 轮) 从 body 抽出：VStack + 基础修饰器，body 根部类型推断超时。
+    private var contentStyled: some View {
         VStack(spacing: 0) {
             // U13：本地窗格时不显示远程面包屑（路径是本地的，不是一回事）。
             if pane == .remote {
@@ -214,28 +297,7 @@ struct SFTPBrowserView: View {
             SFTPDualPaneView(pane: $pane, onUploadLocalFile: { url in
                 uploadLocalFile(url)
             }) {
-            Group {
-                if isLoading {
-                    loadingState
-                } else if let errorMessage {
-                    errorState(message: errorMessage)
-                } else if filteredSortedEntries.isEmpty {
-                    // 搜不到时与空目录区分开：搜不到提示改关键词。
-                    if searchText.isEmpty {
-                        emptyState
-                    } else {
-                        noSearchResultState
-                    }
-                } else if displayMode == .list {
-                    entryList
-                } else {
-                    entryGrid
-                }
-            }
-            // U17：多选模式底部批量操作栏。
-            if isSelecting {
-                batchActionBar
-            }
+            paneContent
             } // SFTPDualPaneView 远程内容
         }
         .mistBackground()
@@ -294,6 +356,11 @@ struct SFTPBrowserView: View {
                 .disabled(sftp == nil)
             }
         }
+    }
+
+    /// (第 21 轮) 修饰器链拆分：任务 + 监听 + 离页清理。
+    private var contentTasks: some View {
+        contentStyled
         .task {
             await openAndLoad()
         }
@@ -316,6 +383,11 @@ struct SFTPBrowserView: View {
             allowedContentTypes: [.item],
             allowsMultipleSelection: false
         ) { result in handleImportResult(result) }
+    }
+
+    /// (第 21 轮) 修饰器链拆分：sheet。
+    private var contentSheets: some View {
+        contentTasks
         .sheet(isPresented: $showQueue) {
             TransferQueueView(queue: transferQueue)
         }
@@ -366,6 +438,11 @@ struct SFTPBrowserView: View {
                 transferError = newValue
             }
         }
+    }
+
+    /// (第 21 轮) 修饰器链拆分：前 4 个 alert。
+    private var contentAlerts: some View {
+        contentSheets
         .alert("确认直传", isPresented: $showTransferConfirm) {
             Button("开始传输") {
                 startServerTransfer()
@@ -409,56 +486,6 @@ struct SFTPBrowserView: View {
             if let entry = deletingEntry {
                 Text("确定删除“\(entry.name)”吗？此操作不可恢复。")
             }
-        }
-        .alert("批量删除", isPresented: $showBatchDeleteConfirm) {
-            Button("删除", role: .destructive) {
-                deleteSelectedEntries()
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("确定删除选中的 \(selection.count) 项吗？此操作不可恢复。")
-        }
-        .alert("主机指纹确认", isPresented: hostKeyAlertBinding) {
-            Button("信任") {
-                if let pending = pendingHostKey {
-                    HostKeyStore.shared.save(
-                        key: pending.keyString,
-                        forHost: pending.host,
-                        port: pending.port
-                    )
-                    pendingHostKey = nil
-                    Task { await openAndLoad() }
-                }
-            }
-            Button("取消", role: .cancel) { pendingHostKey = nil }
-        } message: {
-            if let pending = pendingHostKey {
-                Text("首次连接该主机，请核对指纹：\n\(pending.fingerprint)")
-            }
-        }
-        .alert("主机密钥已变化", isPresented: mismatchAlertBinding) {
-            Button("仍信任并更新") {
-                if let pending = pendingMismatch {
-                    // 用户已在弹窗里对照过旧/新指纹：一步把新 key 存下再重连。
-                    HostKeyStore.shared.save(
-                        key: pending.newKeyString,
-                        forHost: pending.host,
-                        port: pending.port
-                    )
-                    pendingMismatch = nil
-                    Task { await openAndLoad() }
-                }
-            }
-            Button("取消", role: .cancel) { pendingMismatch = nil }
-        } message: {
-            if let pending = pendingMismatch {
-                Text("主机密钥变了（可能是中间人，也可能是服务器重装）。\n旧指纹：\(pending.oldFingerprint)\n新指纹：\(pending.newFingerprint)")
-            }
-        }
-        .alert("上传失败", isPresented: uploadErrorBinding) {
-            Button("好", role: .cancel) { uploadError = nil }
-        } message: {
-            Text(uploadError ?? "")
         }
     }
 

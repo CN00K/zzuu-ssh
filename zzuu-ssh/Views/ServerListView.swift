@@ -72,206 +72,7 @@ struct ServerListView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                QuickConnectBar(onConnect: quickConnect)
-                // 快连成功后留的“是否保存”卡片：终端是滑出来的容器、列表不会
-                // disappear，所以不用 alert / onAppear 赌时机——卡片一直钉在
-                // 列表顶部，用户回到列表就看到，点了保存 / 忽略才消失。
-                if let pending = store.pendingQuickConnectSave {
-                    quickConnectSaveCard(server: pending)
-                }
-                // (第 7 轮 L-02) 通知未授权时的告警以前只有设置页能看到；
-                // 列表页顶部也展示一次（同款横条，点了“我知道了”清掉）。
-                if let inAppAlert = alerts.latestInAppAlert {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(Color.mistWarning)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(inAppAlert.summary)
-                                .font(.subheadline)
-                            Text("通知未授权，这条只在 App 内提示，未推送到系统通知。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("知道了") {
-                            alerts.dismissInAppAlert()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                }
-                searchSortBar
-                listSection
-            }
-            .mistBackground()
-            .navigationTitle("服务器")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    // v3 U8：列表 / 卡片墙切换（默认列表）。
-                    Button { isCardView.toggle() } label: {
-                        Image(systemName: isCardView ? "list.bullet" : "rectangle.grid.2x2")
-                    }
-                    .accessibilityLabel(isCardView ? "切换到列表视图" : "切换到卡片视图")
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { showAdd = true } label: {
-                        Image(systemName: "plus")
-                    }
-                    // (第 16 轮 N01) 纯图标按钮补 label，否则 VoiceOver 只能读出
-                    // SF Symbol 的系统名（“plus / ellipsis circle”），中文用户
-                    // 猜不出动作；以下同款三处与分组行一并补。
-                    .accessibilityLabel("添加服务器")
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Menu {
-                        Button("导出备份（JSON）") { showExportNotice = true }
-                        Button("导出加密备份") { showEncryptedPasswordPrompt = true }
-                        Button("导入备份") { showImporter = true }
-                        Button("从 SSH 配置导入") { showSSHConfigImport = true }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .accessibilityLabel("导入与导出")
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    NavigationLink(destination: SettingsView()) {
-                        Image(systemName: "gearshape")
-                    }
-                    .accessibilityLabel("设置")
-                }
-            }
-            // 终端容器不在导航里推：它在 ContentView 里常驻挂载、滑出来显示。
-            // 导航 push 的话返回列表时会卸载容器，TerminalPageView 的 onDisappear
-            // 会关掉全部会话的数据源——所以这里不留 navigationDestination(showTerminal)。
-            .navigationDestination(isPresented: $showSFTP) {
-                if let server = sftpServer {
-                    SFTPBrowserView(server: server)
-                } else {
-                    EmptyView()
-                }
-            }
-            // v3：详情页入口（行左滑“详情”/长按菜单“服务器详情”进）。
-            .navigationDestination(item: $detailServer) { server in
-                ServerDetailView(server: server)
-            }
-            // v4 F13：小组件深链——点进来打开对应服务器的详情页；
-            // App 冷启动时深链可能比视图先到，onAppear 再消费一次。
-            // 第 3 轮审计 S-03：锁着时不消费（consumeDeepLink 里守着，
-            // 不清 pendingServerID），解锁后这里再消费一次。
-            .onChange(of: deepLink.pendingServerID) { _, id in
-                consumeDeepLink(id)
-            }
-            // (第 7 轮 M-03) 消费小组件“连接”的失败/指纹中转位：失败弹
-            // errorMessage，未知主机/指纹变化进现有的 F18 确认框。
-            // onAppear 里也各调一次，防冷启动时中转比视图先到。
-            .onChange(of: deepLink.pendingConnectError) { _, message in
-                consumeConnectError(message)
-            }
-            .onChange(of: deepLink.pendingHostKeyRequest) { _, request in
-                consumeHostKeyRequest(request)
-            }
-            .onChange(of: deepLink.pendingMismatchRequest) { _, request in
-                consumeMismatchRequest(request)
-            }
-            .onChange(of: lock.isUnlocked) { _, unlocked in
-                if unlocked {
-                    consumePendingDeepLinkRequests()
-                }
-            }
-            .onAppear {
-                consumePendingDeepLinkRequests()
-            }
-            .sheet(isPresented: $showAdd) {
-                AddServerView(server: nil)
-            }
-            // v4：从 SSH 配置导入（文件选择或粘贴文本，见 SSHConfigImportView）。
-            .sheet(isPresented: $showSSHConfigImport) {
-                SSHConfigImportView()
-            }
-            .sheet(item: $editingServer) { server in
-                AddServerView(server: server)
-            }
-            .sheet(isPresented: $showGroupManage) {
-                if let name = managingGroupName {
-                    GroupManageSheet(
-                        groupName: name,
-                        count: groupedList.first(where: { $0.key == name })?.servers.count ?? 0,
-                        onRename: { renameGroup(name, to: $0) },
-                        onDelete: { deleteGroup(name) }
-                    )
-                }
-            }
-            .alert("删除服务器", isPresented: deleteServerAlertBinding) {
-                Button("删除", role: .destructive) {
-                    if let server = pendingDeleteServer {
-                        // ServerStore.delete 同时清 Keychain 与 host key。
-                        store.delete(server)
-                    }
-                    pendingDeleteServer = nil
-                }
-                Button("取消", role: .cancel) { pendingDeleteServer = nil }
-            } message: {
-                if let server = pendingDeleteServer {
-                    Text("确定删除“\(server.displayTitle)”吗？保存的密码/密钥和主机指纹会一并清除，此操作不可恢复。")
-                }
-            }
-            .alert("主机指纹确认", isPresented: hostKeyAlertBinding) {
-                Button("信任") {
-                    if let pending = pendingHostKey {
-                        // (第 8 轮 M-04) 用失败时拍的 host/port 快照存 key，
-                        // 不用 pending.server 的当前值：确认框开着时服务器
-                        // 可能在另一入口被改了地址。
-                        HostKeyStore.shared.save(
-                            key: pending.keyString,
-                            forHost: pending.host,
-                            port: pending.port
-                        )
-                        pendingHostKey = nil
-                        connect(to: pending.server)
-                    }
-                }
-                Button("取消", role: .cancel) { pendingHostKey = nil }
-            } message: {
-                if let pending = pendingHostKey {
-                    Text("首次连接该主机，请核对指纹：\n\(pending.fingerprint)")
-                }
-            }
-            .alert("主机密钥已变化", isPresented: mismatchAlertBinding) {
-                Button("仍信任并更新") {
-                    if let pending = pendingMismatch {
-                        // 用户已在弹窗里对照过旧/新指纹：一步把新 key 存下再重连。
-                        // 不再先删旧 key 再走 unknownHostKey 二次确认。
-                        // (第 8 轮 M-04) 用失败时拍的 host/port 快照（同上）。
-                        HostKeyStore.shared.save(
-                            key: pending.newKeyString,
-                            forHost: pending.host,
-                            port: pending.port
-                        )
-                        pendingMismatch = nil
-                        connect(to: pending.server)
-                    }
-                }
-                Button("取消", role: .cancel) { pendingMismatch = nil }
-            } message: {
-                if let pending = pendingMismatch {
-                    Text("“\(pending.server.displayTitle)”的主机密钥变了（可能是中间人，也可能是服务器重装）。\n旧指纹：\(pending.oldFingerprint)\n新指纹：\(pending.newFingerprint)")
-                }
-            }
-            .alert("连接失败", isPresented: connectErrorAlertBinding) {
-                Button("好", role: .cancel) { errorMessage = nil }
-            } message: {
-                Text(errorMessage ?? "")
-            }
-            // MARK: v2：导入导出
-            .alert("导出备份", isPresented: $showExportNotice) {
-                Button("继续导出") { startPlainExport() }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("导出包含全部服务器、分组、颜色标签和收藏。不含密码和私钥，恢复后需要重新输入。")
-            }
+            contentAlerts
             .alert("加密备份口令", isPresented: $showEncryptedPasswordPrompt) {
                 SecureField("口令", text: $backupPassword)
                 Button("导出") { Task { await startEncryptedExport() } }
@@ -323,6 +124,230 @@ struct ServerListView: View {
             ) { result in
                 handleImportURLs(result)
             }
+        }
+    }
+
+    /// (第 21 轮) 从 body 抽出：顶部横条区，body 根部类型推断超时。
+    private var headerSection: some View {
+        QuickConnectBar(onConnect: quickConnect)
+        // 快连成功后留的“是否保存”卡片：终端是滑出来的容器、列表不会
+        // disappear，所以不用 alert / onAppear 赌时机——卡片一直钉在
+        // 列表顶部，用户回到列表就看到，点了保存 / 忽略才消失。
+        if let pending = store.pendingQuickConnectSave {
+            quickConnectSaveCard(server: pending)
+        }
+        // (第 7 轮 L-02) 通知未授权时的告警以前只有设置页能看到；
+        // 列表页顶部也展示一次（同款横条，点了“我知道了”清掉）。
+        if let inAppAlert = alerts.latestInAppAlert {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Color.mistWarning)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(inAppAlert.summary)
+                        .font(.subheadline)
+                    Text("通知未授权，这条只在 App 内提示，未推送到系统通知。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("知道了") {
+                    alerts.dismissInAppAlert()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        searchSortBar
+    }
+
+    /// (第 21 轮) 从 body 抽出：VStack + 基础修饰器，body 根部类型推断超时。
+    private var contentStyled: some View {
+        VStack(spacing: 0) {
+            headerSection
+            listSection
+        }
+        .mistBackground()
+        .navigationTitle("服务器")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                // v3 U8：列表 / 卡片墙切换（默认列表）。
+                Button { isCardView.toggle() } label: {
+                    Image(systemName: isCardView ? "list.bullet" : "rectangle.grid.2x2")
+                }
+                .accessibilityLabel(isCardView ? "切换到列表视图" : "切换到卡片视图")
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button { showAdd = true } label: {
+                    Image(systemName: "plus")
+                }
+                // (第 16 轮 N01) 纯图标按钮补 label，否则 VoiceOver 只能读出
+                // SF Symbol 的系统名（“plus / ellipsis circle”），中文用户
+                // 猜不出动作；以下同款三处与分组行一并补。
+                .accessibilityLabel("添加服务器")
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button("导出备份（JSON）") { showExportNotice = true }
+                    Button("导出加密备份") { showEncryptedPasswordPrompt = true }
+                    Button("导入备份") { showImporter = true }
+                    Button("从 SSH 配置导入") { showSSHConfigImport = true }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("导入与导出")
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                NavigationLink(destination: SettingsView()) {
+                    Image(systemName: "gearshape")
+                }
+                .accessibilityLabel("设置")
+            }
+        }
+        // 终端容器不在导航里推：它在 ContentView 里常驻挂载、滑出来显示。
+        // 导航 push 的话返回列表时会卸载容器，TerminalPageView 的 onDisappear
+        // 会关掉全部会话的数据源——所以这里不留 navigationDestination(showTerminal)。
+    }
+
+    /// (第 21 轮) 修饰器链拆分：导航 + 监听。
+    private var contentLinked: some View {
+        contentStyled
+        .navigationDestination(isPresented: $showSFTP) {
+            if let server = sftpServer {
+                SFTPBrowserView(server: server)
+            } else {
+                EmptyView()
+            }
+        }
+        // v3：详情页入口（行左滑“详情”/长按菜单“服务器详情”进）。
+        .navigationDestination(item: $detailServer) { server in
+            ServerDetailView(server: server)
+        }
+        // v4 F13：小组件深链——点进来打开对应服务器的详情页；
+        // App 冷启动时深链可能比视图先到，onAppear 再消费一次。
+        // 第 3 轮审计 S-03：锁着时不消费（consumeDeepLink 里守着，
+        // 不清 pendingServerID），解锁后这里再消费一次。
+        .onChange(of: deepLink.pendingServerID) { _, id in
+            consumeDeepLink(id)
+        }
+        // (第 7 轮 M-03) 消费小组件“连接”的失败/指纹中转位：失败弹
+        // errorMessage，未知主机/指纹变化进现有的 F18 确认框。
+        // onAppear 里也各调一次，防冷启动时中转比视图先到。
+        .onChange(of: deepLink.pendingConnectError) { _, message in
+            consumeConnectError(message)
+        }
+        .onChange(of: deepLink.pendingHostKeyRequest) { _, request in
+            consumeHostKeyRequest(request)
+        }
+        .onChange(of: deepLink.pendingMismatchRequest) { _, request in
+            consumeMismatchRequest(request)
+        }
+        .onChange(of: lock.isUnlocked) { _, unlocked in
+            if unlocked {
+                consumePendingDeepLinkRequests()
+            }
+        }
+        .onAppear {
+            consumePendingDeepLinkRequests()
+        }
+    }
+
+    /// (第 21 轮) 修饰器链拆分：sheet。
+    private var contentSheets: some View {
+        contentLinked
+        .sheet(isPresented: $showAdd) {
+            AddServerView(server: nil)
+        }
+        // v4：从 SSH 配置导入（文件选择或粘贴文本，见 SSHConfigImportView）。
+        .sheet(isPresented: $showSSHConfigImport) {
+            SSHConfigImportView()
+        }
+        .sheet(item: $editingServer) { server in
+            AddServerView(server: server)
+        }
+        .sheet(isPresented: $showGroupManage) {
+            if let name = managingGroupName {
+                GroupManageSheet(
+                    groupName: name,
+                    count: groupedList.first(where: { $0.key == name })?.servers.count ?? 0,
+                    onRename: { renameGroup(name, to: $0) },
+                    onDelete: { deleteGroup(name) }
+                )
+            }
+        }
+    }
+
+    /// (第 21 轮) 修饰器链拆分：前 5 个 alert。
+    private var contentAlerts: some View {
+        contentSheets
+        .alert("删除服务器", isPresented: deleteServerAlertBinding) {
+            Button("删除", role: .destructive) {
+                if let server = pendingDeleteServer {
+                    // ServerStore.delete 同时清 Keychain 与 host key。
+                    store.delete(server)
+                }
+                pendingDeleteServer = nil
+            }
+            Button("取消", role: .cancel) { pendingDeleteServer = nil }
+        } message: {
+            if let server = pendingDeleteServer {
+                Text("确定删除“\(server.displayTitle)”吗？保存的密码/密钥和主机指纹会一并清除，此操作不可恢复。")
+            }
+        }
+        .alert("主机指纹确认", isPresented: hostKeyAlertBinding) {
+            Button("信任") {
+                if let pending = pendingHostKey {
+                    // (第 8 轮 M-04) 用失败时拍的 host/port 快照存 key，
+                    // 不用 pending.server 的当前值：确认框开着时服务器
+                    // 可能在另一入口被改了地址。
+                    HostKeyStore.shared.save(
+                        key: pending.keyString,
+                        forHost: pending.host,
+                        port: pending.port
+                    )
+                    pendingHostKey = nil
+                    connect(to: pending.server)
+                }
+            }
+            Button("取消", role: .cancel) { pendingHostKey = nil }
+        } message: {
+            if let pending = pendingHostKey {
+                Text("首次连接该主机，请核对指纹：\n\(pending.fingerprint)")
+            }
+        }
+        .alert("主机密钥已变化", isPresented: mismatchAlertBinding) {
+            Button("仍信任并更新") {
+                if let pending = pendingMismatch {
+                    // 用户已在弹窗里对照过旧/新指纹：一步把新 key 存下再重连。
+                    // 不再先删旧 key 再走 unknownHostKey 二次确认。
+                    // (第 8 轮 M-04) 用失败时拍的 host/port 快照（同上）。
+                    HostKeyStore.shared.save(
+                        key: pending.newKeyString,
+                        forHost: pending.host,
+                        port: pending.port
+                    )
+                    pendingMismatch = nil
+                    connect(to: pending.server)
+                }
+            }
+            Button("取消", role: .cancel) { pendingMismatch = nil }
+        } message: {
+            if let pending = pendingMismatch {
+                Text("“\(pending.server.displayTitle)”的主机密钥变了（可能是中间人，也可能是服务器重装）。\n旧指纹：\(pending.oldFingerprint)\n新指纹：\(pending.newFingerprint)")
+            }
+        }
+        .alert("连接失败", isPresented: connectErrorAlertBinding) {
+            Button("好", role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+        // MARK: v2：导入导出
+        .alert("导出备份", isPresented: $showExportNotice) {
+            Button("继续导出") { startPlainExport() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("导出包含全部服务器、分组、颜色标签和收藏。不含密码和私钥，恢复后需要重新输入。")
         }
     }
 
