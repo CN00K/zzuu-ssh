@@ -496,7 +496,8 @@ struct SFTPMiniPanelView: View {
             }
             sftp = client
             queue.sftpClient = client
-            currentPath = try await client.canonicalPath(".")
+            // 默认进根目录 /（与整页 SFTP 一致，不用家目录）。
+            currentPath = "/"
             await loadCurrentDirectory()
         } catch {
             // 主机指纹未信任也会落到这里：提示用户先去整页 SFTP 里信任一次，

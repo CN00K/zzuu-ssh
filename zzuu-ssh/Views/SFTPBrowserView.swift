@@ -892,8 +892,8 @@ struct SFTPBrowserView: View {
             }
             sftp = client
             transferQueue.sftpClient = client
-            // REALPATH 得起始目录（家目录）。
-            currentPath = try await client.canonicalPath(".")
+            // 默认进根目录 /（不用家目录：root 登录时家目录是 /root）。
+            currentPath = "/"
             await loadCurrentDirectory()
         } catch let error as SSHConnectionError {
             isLoading = false
