@@ -128,6 +128,9 @@ struct ServerListView: View {
     }
 
     /// (第 21 轮) 从 body 抽出：顶部横条区，body 根部类型推断超时。
+    /// (第 22 轮) 多语句体需显式 @ViewBuilder：自定义 some View 属性不像
+    /// body 那样隐式带 @ViewBuilder，4 条顶层语句推不出返回类型。
+    @ViewBuilder
     private var headerSection: some View {
         QuickConnectBar(onConnect: quickConnect)
         // 快连成功后留的“是否保存”卡片：终端是滑出来的容器、列表不会
