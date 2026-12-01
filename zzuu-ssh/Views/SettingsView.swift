@@ -207,9 +207,10 @@ struct SettingsView: View {
             Section("关于") {
                 aboutRow(label: "名称", value: "zzuu-ssh")
                 aboutRow(label: "版本", value: "v1")
+                aboutRow(label: "作者", value: "南辰")
+                aboutRow(label: "邮箱", value: "wwwzzuume@gmail.com")
+                aboutRow(label: "仓库", value: "github.com/CN00K/zzuu-ssh")
                 aboutRow(label: "许可证", value: "GPLv3 开源")
-                Text("全部免费，无内购。")
-                    .font(.subheadline)
             }
         }
         .navigationTitle("设置")
