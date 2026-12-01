@@ -104,76 +104,7 @@ struct ServerListView: View {
                     .padding(.vertical, 8)
                 }
                 searchSortBar
-                Group {
-                    if store.servers.isEmpty {
-                        emptyState
-                    } else if groupedList.isEmpty {
-                        noSearchResults
-                    } else if isCardView {
-                        // v3 U8：卡片墙（默认列表；切到卡片才显示，见 cardWall）。
-                        cardWall
-                    } else {
-                        // 标准 SwiftUI List：行按需渲染，不一次性全量构建。
-                        // 120Hz：不写任何自定义刷新/定时器，滚动走系统默认行为。
-                        List {
-                            ForEach(groupedList) { group in
-                                Section(header: groupHeader(
-                                    group: group.key,
-                                    count: group.servers.count,
-                                    onlineCount: group.servers.filter(\.lastKnownReachable).count
-                                )) {
-                                    if !collapsedGroups.contains(group.key) {
-                                        ForEach(group.servers) { server in
-                                            ServerRowView(
-                                                server: server,
-                                                isConnecting: connectingServerIDs.contains(server.id),
-                                                onConnect: { connect(to: server) },
-                                                onOpenSFTP: {
-                                                    sftpServer = server
-                                                    showSFTP = true
-                                                }
-                                            )
-                                            .listRowBackground(Color.clear)
-                                            .listRowSeparator(.hidden)
-                                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                                Button("删除", role: .destructive) {
-                                                    pendingDeleteServer = server
-                                                }
-                                                Button("详情") {
-                                                    detailServer = server
-                                                }
-                                                Button("编辑") {
-                                                    editingServer = server
-                                                }
-                                                Button("复制") {
-                                                    duplicate(server)
-                                                }
-                                                Button("文件") {
-                                                    sftpServer = server
-                                                    showSFTP = true
-                                                }
-                                            }
-                                            .contextMenu {
-                                                Button("服务器详情") { detailServer = server }
-                                                Button("编辑") { editingServer = server }
-                                                Button(server.isFavorite ? "取消收藏" : "收藏") {
-                                                    store.toggleFavorite(server)
-                                                }
-                                                Button("复制") { duplicate(server) }
-                                                Button("连接") { connect(to: server) }
-                                                Button("删除", role: .destructive) {
-                                                    pendingDeleteServer = server
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .listStyle(.insetGrouped)
-                        .scrollContentBackground(.hidden)
-                    }
-                }
+                listSection
             }
             .mistBackground()
             .navigationTitle("服务器")
@@ -391,6 +322,80 @@ struct ServerListView: View {
                 allowsMultipleSelection: false
             ) { result in
                 handleImportURLs(result)
+            }
+        }
+    }
+
+    /// (第 20 轮) 从 body 抽出：列表/空态区，body 根部类型推断超时。
+    private var listSection: some View {
+        Group {
+            if store.servers.isEmpty {
+                emptyState
+            } else if groupedList.isEmpty {
+                noSearchResults
+            } else if isCardView {
+                // v3 U8：卡片墙（默认列表；切到卡片才显示，见 cardWall）。
+                cardWall
+            } else {
+                // 标准 SwiftUI List：行按需渲染，不一次性全量构建。
+                // 120Hz：不写任何自定义刷新/定时器，滚动走系统默认行为。
+                List {
+                    ForEach(groupedList) { group in
+                        Section(header: groupHeader(
+                            group: group.key,
+                            count: group.servers.count,
+                            onlineCount: group.servers.filter(\.lastKnownReachable).count
+                        )) {
+                            if !collapsedGroups.contains(group.key) {
+                                ForEach(group.servers) { server in
+                                    ServerRowView(
+                                        server: server,
+                                        isConnecting: connectingServerIDs.contains(server.id),
+                                        onConnect: { connect(to: server) },
+                                        onOpenSFTP: {
+                                            sftpServer = server
+                                            showSFTP = true
+                                        }
+                                    )
+                                    .listRowBackground(Color.clear)
+                                    .listRowSeparator(.hidden)
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                        Button("删除", role: .destructive) {
+                                            pendingDeleteServer = server
+                                        }
+                                        Button("详情") {
+                                            detailServer = server
+                                        }
+                                        Button("编辑") {
+                                            editingServer = server
+                                        }
+                                        Button("复制") {
+                                            duplicate(server)
+                                        }
+                                        Button("文件") {
+                                            sftpServer = server
+                                            showSFTP = true
+                                        }
+                                    }
+                                    .contextMenu {
+                                        Button("服务器详情") { detailServer = server }
+                                        Button("编辑") { editingServer = server }
+                                        Button(server.isFavorite ? "取消收藏" : "收藏") {
+                                            store.toggleFavorite(server)
+                                        }
+                                        Button("复制") { duplicate(server) }
+                                        Button("连接") { connect(to: server) }
+                                        Button("删除", role: .destructive) {
+                                            pendingDeleteServer = server
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
             }
         }
     }

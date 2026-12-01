@@ -315,15 +315,7 @@ struct SFTPBrowserView: View {
             isPresented: $showUploadImporter,
             allowedContentTypes: [.item],
             allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                uploadFile(url)
-            case .failure(let error):
-                uploadError = error.localizedDescription
-            }
-        }
+        ) { result in handleImportResult(result) }
         .sheet(isPresented: $showQueue) {
             TransferQueueView(queue: transferQueue)
         }
@@ -467,6 +459,17 @@ struct SFTPBrowserView: View {
             Button("好", role: .cancel) { uploadError = nil }
         } message: {
             Text(uploadError ?? "")
+        }
+    }
+
+    /// (第 20 轮) 从 body 抽出：fileImporter 的结果处理闭包，类型推断超时。
+    private func handleImportResult(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            uploadFile(url)
+        case .failure(let error):
+            uploadError = error.localizedDescription
         }
     }
 
