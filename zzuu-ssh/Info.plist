@@ -48,6 +48,10 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<!-- 真机问题（2026-12-01 12:29，老大截图）：没有启动屏，iOS 按老尺寸 letterbox，上下黑边、内容只占约 70% 高。
+	     UILaunchScreen（iOS 14+，不用 storyboard 文件）让系统按原生分辨率生成启动屏，空 dict 即用系统背景色。 -->
+	<key>UILaunchScreen</key>
+	<dict/>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>UISupportedInterfaceOrientations~iphone</key>
