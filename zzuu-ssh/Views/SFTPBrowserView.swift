@@ -41,6 +41,9 @@ struct SFTPBrowserView: View {
     @State private var entries: [SFTPEntry] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
+    /// 底栏磁盘用量（当前目录所在文件系统）：df 失败或没回来时为 nil，底栏不显示。
+    @State private var diskUsedGB: Double?
+    @State private var diskTotalGB: Double?
     /// (第 12 轮 R12-N11) 落盘失败时留下的临时文件（第 10 轮 N-05 特意不删，
     /// 但原来没有任何找回入口，文件实际上还是丢了）：记下来给错误屏里的
     /// “重试移到 Documents”按钮用；移成功或重新加载时清掉。
@@ -117,6 +120,24 @@ struct SFTPBrowserView: View {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         return formatter
     }()
+
+    /// 相对时间（参考图样式）：取最大的两个单位，如“1个月6天”“25天9小时”
+    /// “11小时12分钟”“2年5个月”；1 分钟内或时间在未来时为“刚刚”。
+    /// 行上只给相对时间看个大概，精确日期在“修改权限”表里看绝对时间。
+    fileprivate static func relativeTimeString(from date: Date, now: Date = Date()) -> String {
+        guard date <= now else { return "刚刚" }
+        let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date, to: now)
+        let units: [(Int?, String)] = [
+            (comps.year, "年"), (comps.month, "个月"), (comps.day, "天"),
+            (comps.hour, "小时"), (comps.minute, "分钟"),
+        ]
+        let parts = units.compactMap { (value, label) -> String? in
+            guard let value, value > 0 else { return nil }
+            return "\(value)\(label)"
+        }
+        if parts.isEmpty { return "刚刚" }
+        return parts.prefix(2).joined()
+    }
 
     /// U16：先按搜索框过滤文件名，再按所选方式排序。
     /// 默认“名称”：文件夹在前、文件在后，各按名字排（v1 行为）。
@@ -310,6 +331,20 @@ struct SFTPBrowserView: View {
             }) {
             paneContent
             } // SFTPDualPaneView 远程内容
+            // 底栏磁盘用量（参考图样式）：当前目录所在文件系统的可用/已用/总共。
+            // df 失败或没回来时不显示，不挡列表。
+            if let used = diskUsedGB, let total = diskTotalGB, total > 0 {
+                HStack(spacing: 8) {
+                    diskRing(used: used, total: total)
+                    Text("可用 \(Self.byteFormatter.string(fromByteCount: Int64((total - used) * 1024 * 1024 * 1024)))  已用 \(Self.byteFormatter.string(fromByteCount: Int64(used * 1024 * 1024 * 1024)))  总共 \(Self.byteFormatter.string(fromByteCount: Int64(total * 1024 * 1024 * 1024)))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color.primary.opacity(0.04))
+            }
         }
         .mistBackground()
         .navigationTitle(server.displayTitle)
@@ -991,11 +1026,57 @@ struct SFTPBrowserView: View {
             guard requestedPath == currentPath else { return }
             entries = loaded
             isLoading = false
+            // 底栏磁盘用量另起一路跑，不挡列表渲染。
+            Task { await refreshDiskUsage(path: requestedPath) }
         } catch {
             guard requestedPath == currentPath else { return }
             isLoading = false
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// 底栏磁盘用量：对当前目录跑 `df -k`，失败就静默留空（不弹错、不挡列表）。
+    /// exec 每次新开一条 SSH 连接；结果回来时核对目录没变才写。
+    /// 路径是绝对路径（以 / 开头，不会被当成选项），单引号转义后拼进命令。
+    private func refreshDiskUsage(path: String) async {
+        let escaped = path.replacingOccurrences(of: "'", with: "'\\''")
+        do {
+            let (output, exitCode) = try await SSHConnectionManager.shared.exec(
+                server: server, command: "df -k '\(escaped)' 2>/dev/null", timeoutSeconds: 10
+            )
+            guard exitCode == 0, path == currentPath else { return }
+            guard let (used, total) = Self.parseDF(output), total > 0 else { return }
+            diskUsedGB = used
+            diskTotalGB = total
+        } catch {
+            // 静默：底栏直接不显示。
+        }
+    }
+
+    /// df 输出解析（与 ServerStatusService.parseDF 同款字段逻辑）：
+    /// 取第一行数据行（跳过 Filesystem 表头），1K-blocks 列是总量，Used 列是已用。
+    private static func parseDF(_ text: String) -> (usedGB: Double, totalGB: Double)? {
+        for line in text.components(separatedBy: "\n") {
+            let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard fields.count >= 6, fields[0] != "Filesystem",
+                  let totalKB = Double(fields[1]), totalKB.isFinite, totalKB > 0,
+                  let usedKB = Double(fields[2]), usedKB.isFinite else { continue }
+            return (usedKB / 1024 / 1024, totalKB / 1024 / 1024)
+        }
+        return nil
+    }
+
+    /// 底栏磁盘用量小圆环：已用占比，参考图里那个饼图。
+    private func diskRing(used: Double, total: Double) -> some View {
+        let fraction = total > 0 ? min(1, max(0, used / total)) : 0
+        return ZStack {
+            Circle().stroke(Color.primary.opacity(0.15), lineWidth: 3)
+            Circle()
+                .trim(from: 0, to: fraction)
+                .stroke(Color.mistAccent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: 22, height: 22)
     }
 
     private func navigate(to path: String) {
@@ -1457,21 +1538,37 @@ private struct SFTPEntryRow: View {
                 Text(entry.name)
                     .font(.body)
                     .lineLimit(1)
-                HStack(spacing: 8) {
-                    if !entry.isDirectory, let size = entry.size {
-                        Text(SFTPBrowserView.byteFormatter.string(fromByteCount: Int64(size)))
+                // 参考图样式：所有者 群组 · 权限符号串。SFTP 只给权限位与修改时间，
+                // 建立时间协议里没有，时间列仍是修改时间（右边显示相对时间）。
+                HStack(spacing: 6) {
+                    if let owner = entry.owner, let group = entry.group {
+                        Text("\(owner)  \(group)")
+                    } else if let owner = entry.owner {
+                        Text(owner)
                     }
-                    // 权限符号串（如 rwxr-xr-x）：SFTP 只给权限位与修改时间，
-                    // 建立时间协议里没有，时间列仍是修改时间。
-                    Text(entry.symbolicPermissions)
-                    if let mtime = entry.mtime {
-                        Text(SFTPBrowserView.dateFormatter.string(from: mtime))
+                    if entry.permissions != 0 {
+                        Text(entry.symbolicPermissions)
                     }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
             Spacer()
+            // 参考图样式：右列上面是大小（目录显示 -），下面是相对时间。
+            VStack(alignment: .trailing, spacing: 2) {
+                if entry.isDirectory {
+                    Text("-")
+                } else if let size = entry.size {
+                    Text(SFTPBrowserView.byteFormatter.string(fromByteCount: Int64(size)))
+                } else {
+                    Text("-")
+                }
+                if let mtime = entry.mtime {
+                    Text(SFTPBrowserView.relativeTimeString(from: mtime))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
             if entry.isDirectory {
                 Image(systemName: "chevron.right")
                     .font(.caption)

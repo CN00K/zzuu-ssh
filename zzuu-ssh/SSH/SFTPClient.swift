@@ -93,6 +93,11 @@ public final class SFTPClient {
                 let permissions = attrs.permissions ?? 0
                 let fileType = permissions & 0o170000  // S_IFMT
                 let parent = path.hasSuffix("/") ? path : path + "/"
+                let (owner, group) = Self.ownerGroup(
+                    longname: component.longname,
+                    uid: attrs.uidgid?.userId,
+                    gid: attrs.uidgid?.groupId
+                )
                 return SFTPEntry(
                     name: safeName,
                     path: parent + component.filename,
@@ -100,7 +105,9 @@ public final class SFTPClient {
                     isSymlink: fileType == 0o120000,
                     size: attrs.size,
                     mtime: attrs.accessModificationTime?.modificationTime,
-                    permissions: permissions
+                    permissions: permissions,
+                    owner: owner,
+                    group: group
                 )
             }
         return entries.sorted {
@@ -110,6 +117,20 @@ public final class SFTPClient {
     }
 
     // MARK: - 下载 / 上传
+
+    /// 从 NAME 包的 longname（ls -l 格式）取所有者/群组名；解析不到时退数字
+    /// uid/gid（0 认作 root）；都没有时返回 nil，行上不显示。
+    /// OpenSSH 格式：权限 链接数 所有者 群组 大小 月 日 时间/年 名字…
+    private static func ownerGroup(longname: String, uid: UInt32?, gid: UInt32?) -> (String?, String?) {
+        let fields = longname.split(separator: " ", omittingEmptySubsequences: true)
+        if fields.count >= 4, let first = fields.first, first.count == 10,
+           let typeChar = first.first, "-dlbcps".contains(typeChar) {
+            return (String(fields[2]), String(fields[3]))
+        }
+        let owner = uid.map { $0 == 0 ? "root" : "\($0)" }
+        let group = gid.map { $0 == 0 ? "root" : "\($0)" }
+        return (owner, group)
+    }
 
     /// 下载远程文件到本地 URL（覆盖同名文件），流式 32KB 分块。
     /// 失败时删除本地半成品文件（与 v1 相同）。

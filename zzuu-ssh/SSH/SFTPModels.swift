@@ -26,6 +26,12 @@ public struct SFTPEntry: Equatable {
     /// POSIX 权限位掩码（含 S_IFMT 文件类型位）。
     public let permissions: UInt32
 
+    /// 所有者名（longname 解析；解析不到时退数字 uid，0 认作 root；都没有时 nil）。
+    public let owner: String?
+
+    /// 群组名（同上）。
+    public let group: String?
+
     /// 普通文件（既不是目录也不是符号链接）。
     public var isFile: Bool { !isDirectory && !isSymlink }
 
@@ -72,7 +78,9 @@ public struct SFTPEntry: Equatable {
         isSymlink: Bool,
         size: UInt64?,
         mtime: Date?,
-        permissions: UInt32
+        permissions: UInt32,
+        owner: String? = nil,
+        group: String? = nil
     ) {
         self.name = name
         self.path = path
@@ -81,6 +89,8 @@ public struct SFTPEntry: Equatable {
         self.size = size
         self.mtime = mtime
         self.permissions = permissions
+        self.owner = owner
+        self.group = group
     }
 }
 
