@@ -326,6 +326,22 @@ public final class SFTPClient {
         }
     }
 
+    // MARK: - 权限
+
+    /// 改权限（chmod）：只改 permissions 位（低 12 位），其余属性不动。
+    /// 注意：Citadel 的 SFTPFileAttributes 没有 init(permissions:)，
+    /// 只能先构造空属性再给 permissions 赋值（实读 0.12.1 源码）；
+    /// 只赋 permissions 时 SETSTAT 只带权限标志，不动大小与时间。
+    func setPermissions(at path: String, to permissions: UInt32) async throws {
+        do {
+            var attributes = SFTPFileAttributes()
+            attributes.permissions = permissions & 0o7777
+            try await sftp.setAttributes(at: path, to: attributes)
+        } catch {
+            throw Self.mapCitadelError(error, path: path)
+        }
+    }
+
     // MARK: - 新建
 
     /// 新建文件夹：单层 mkdir，父目录就是当前目录。

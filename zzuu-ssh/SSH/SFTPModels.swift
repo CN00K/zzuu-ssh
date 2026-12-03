@@ -29,6 +29,42 @@ public struct SFTPEntry: Equatable {
     /// 普通文件（既不是目录也不是符号链接）。
     public var isFile: Bool { !isDirectory && !isSymlink }
 
+    /// 权限位（去掉 S_IFMT 文件类型位，只留低 12 位：setuid/setgid/sticky + rwx×3）。
+    public var permissionBits: UInt32 { permissions & 0o7777 }
+
+    /// 八进制权限，如 "755"；含 setuid/setgid/sticky 时 4 位，如 "4755"。
+    public var octalPermissions: String { Self.octalString(for: permissionBits) }
+
+    /// 符号权限，如 "rwxr-xr-x"；setuid/setgid/sticky 按 ls 同款显示
+    /// （有 x 时 s/t，无 x 时 S/T）。
+    public var symbolicPermissions: String { Self.symbolicString(for: permissionBits) }
+
+    /// 八进制权限串：低 9 位 3 位数，含特殊位时 4 位数。
+    public static func octalString(for bits: UInt32) -> String {
+        let masked = bits & 0o7777
+        if masked & 0o7000 == 0 {
+            let digits = String(masked & 0o777, radix: 8)
+            return String(repeating: "0", count: max(0, 3 - digits.count)) + digits
+        }
+        let digits = String(masked, radix: 8)
+        return String(repeating: "0", count: max(0, 4 - digits.count)) + digits
+    }
+
+    /// 符号权限串（9 位 rwx，特殊位替换对应的 x 位显示）。
+    public static func symbolicString(for bits: UInt32) -> String {
+        let masks: [(UInt32, Character)] = [
+            (0o400, "r"), (0o200, "w"), (0o100, "x"),
+            (0o040, "r"), (0o020, "w"), (0o010, "x"),
+            (0o004, "r"), (0o002, "w"), (0o001, "x"),
+        ]
+        var chars = masks.map { bits & $0.0 != 0 ? $0.1 : "-" }
+        // setuid → 所有者 x 位，setgid → 群组 x 位，sticky → 其他 x 位。
+        if bits & 0o4000 != 0 { chars[2] = bits & 0o100 != 0 ? "s" : "S" }
+        if bits & 0o2000 != 0 { chars[5] = bits & 0o010 != 0 ? "s" : "S" }
+        if bits & 0o1000 != 0 { chars[8] = bits & 0o001 != 0 ? "t" : "T" }
+        return String(chars)
+    }
+
     public init(
         name: String,
         path: String,

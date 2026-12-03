@@ -56,6 +56,9 @@ struct SFTPBrowserView: View {
     @State private var renamingEntry: SFTPEntry?
     @State private var renameText = ""
     @State private var deletingEntry: SFTPEntry?
+    /// 修改权限：长按菜单进权限表；只改低 12 位权限位，setuid/setgid/sticky 原样保留。
+    @State private var permissionEntry: SFTPEntry?
+    @State private var showPermissionsSheet = false
     @State private var creatingKind: CreateKind?
     @State private var createName = ""
     @State private var uploadError: String?
@@ -456,6 +459,14 @@ struct SFTPBrowserView: View {
         .sheet(isPresented: $showServerTransferQueue) {
             TransferQueueView(queue: serverTransfer.queue)
         }
+        // 修改权限（chmod）：长按菜单进权限表，保存后刷新当前目录。
+        .sheet(isPresented: $showPermissionsSheet) {
+            if let entry = permissionEntry {
+                SFTPPermissionsSheet(entry: entry) { bits in
+                    changePermissions(entry, to: bits)
+                }
+            }
+        }
         // 直传失败：服务里的 lastError 变了就弹（onChange 在下面挂）。
         .onChange(of: serverTransfer.lastError) { _, newValue in
             if let newValue {
@@ -764,6 +775,10 @@ struct SFTPBrowserView: View {
                         Button("改名") {
                             renamingEntry = entry
                             renameText = entry.name
+                        }
+                        Button("修改权限") {
+                            permissionEntry = entry
+                            showPermissionsSheet = true
                         }
                         if !entry.isDirectory {
                             Button("下载/分享") { downloadAndShare(entry) }
@@ -1090,6 +1105,20 @@ struct SFTPBrowserView: View {
         }
     }
 
+    /// 改权限（chmod）：只改低 12 位权限位，其余属性不动；改完刷新当前目录，
+    /// 行上的权限串与详情一起更新。失败时 errorMessage 弹错。
+    private func changePermissions(_ entry: SFTPEntry, to bits: UInt32) {
+        guard let sftp else { return }
+        Task {
+            do {
+                try await sftp.setPermissions(at: entry.path, to: bits)
+                await loadCurrentDirectory()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
     /// 新建文件 / 文件夹：只在当前目录内建；同名先拦（mkdir 重名会报错，
     /// open 已存在文件不加 .truncate 也不会清空，但直接报“已存在”更清楚）。
     private func createEntry(kind: CreateKind, name: String) {
@@ -1240,6 +1269,10 @@ struct SFTPBrowserView: View {
     /// 网格用的直传/下载到本地菜单项（列表里是内联写的同一套，见 entryList）。
     @ViewBuilder
     private func transferMenuItems(for entry: SFTPEntry) -> some View {
+        Button("修改权限") {
+            permissionEntry = entry
+            showPermissionsSheet = true
+        }
         if !entry.isDirectory {
             Button("下载到本地") { downloadToLocal(entry) }
             Button("发送到另一台服务器") {
@@ -1428,6 +1461,9 @@ private struct SFTPEntryRow: View {
                     if !entry.isDirectory, let size = entry.size {
                         Text(SFTPBrowserView.byteFormatter.string(fromByteCount: Int64(size)))
                     }
+                    // 权限符号串（如 rwxr-xr-x）：SFTP 只给权限位与修改时间，
+                    // 建立时间协议里没有，时间列仍是修改时间。
+                    Text(entry.symbolicPermissions)
                     if let mtime = entry.mtime {
                         Text(SFTPBrowserView.dateFormatter.string(from: mtime))
                     }
@@ -1445,6 +1481,82 @@ private struct SFTPEntryRow: View {
         .padding(.vertical, 4)
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
+    }
+}
+
+// MARK: - 修改权限（chmod）
+
+/// 权限表：9 个读写执行开关（所有者/群组/其他）+ 八进制与符号串实时显示。
+/// 只改低 12 位权限位；setuid/setgid/sticky 不在表里改，原样保留。
+/// 保存走 SFTP SETSTAT（Citadel setAttributes，只带权限标志）。
+private struct SFTPPermissionsSheet: View {
+    let entry: SFTPEntry
+    let onSave: (UInt32) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var bits: UInt32
+
+    init(entry: SFTPEntry, onSave: @escaping (UInt32) -> Void) {
+        self.entry = entry
+        self.onSave = onSave
+        self._bits = State(initialValue: entry.permissionBits)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("名称", value: entry.name)
+                    LabeledContent("路径", value: entry.path)
+                    if !entry.isDirectory, let size = entry.size {
+                        LabeledContent("大小", value: SFTPBrowserView.byteFormatter.string(fromByteCount: Int64(size)))
+                    }
+                    if let mtime = entry.mtime {
+                        LabeledContent("修改时间", value: SFTPBrowserView.dateFormatter.string(from: mtime))
+                    }
+                    LabeledContent("权限", value: "\(SFTPEntry.symbolicString(for: bits)) (\(SFTPEntry.octalString(for: bits)))")
+                } footer: {
+                    Text("SFTP 协议只提供修改时间，不提供建立时间；上面显示的是最后修改时间。")
+                }
+                Section("所有者") {
+                    toggleRow(label: "读取", mask: 0o400)
+                    toggleRow(label: "写入", mask: 0o200)
+                    toggleRow(label: "执行", mask: 0o100)
+                }
+                Section("群组") {
+                    toggleRow(label: "读取", mask: 0o040)
+                    toggleRow(label: "写入", mask: 0o020)
+                    toggleRow(label: "执行", mask: 0o010)
+                }
+                Section("其他") {
+                    toggleRow(label: "读取", mask: 0o004)
+                    toggleRow(label: "写入", mask: 0o002)
+                    toggleRow(label: "执行", mask: 0o001)
+                }
+            }
+            .navigationTitle("修改权限")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        onSave(bits)
+                        dismiss()
+                    }
+                    .disabled(bits == entry.permissionBits)
+                }
+            }
+        }
+    }
+
+    private func toggleRow(label: String, mask: UInt32) -> some View {
+        Toggle(label, isOn: Binding(
+            get: { bits & mask != 0 },
+            set: { on in
+                if on { bits |= mask } else { bits &= ~mask }
+            }
+        ))
     }
 }
 
