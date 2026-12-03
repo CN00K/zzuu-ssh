@@ -58,6 +58,10 @@ struct ServerListView: View {
     @State private var pendingHostKey: (server: Server, host: String, port: Int, fingerprint: String, keyString: String)?
     @State private var pendingMismatch: (server: Server, host: String, port: Int, oldFingerprint: String, newFingerprint: String, newKeyString: String)?
     @State private var errorMessage: String?
+    /// 数据库恢复/内存库警告：ServerStore 启动时磁盘库打不开、已重建
+    /// （storeRecoveryHappened）或被迫退到内存库（isInMemoryStore）时弹一次，
+    /// 告诉用户之前加的服务器为什么没了；内存库时每次出现都弹。
+    @State private var showStoreHealthAlert = false
 
     // 分组管理
     @State private var managingGroupName: String?
@@ -253,6 +257,12 @@ struct ServerListView: View {
         }
         .onAppear {
             consumePendingDeepLinkRequests()
+            // 数据库恢复提示：磁盘库打不开时 ServerStore 已挪走旧库重建
+            // （或极端情况退到内存库），之前加的服务器已不在新库里；
+            // 弹一次告诉用户，避免空列表被当成“没加过”。
+            if store.storeRecoveryHappened || store.isInMemoryStore {
+                showStoreHealthAlert = true
+            }
         }
     }
 
@@ -351,6 +361,19 @@ struct ServerListView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("导出包含全部服务器、分组、颜色标签和收藏。不含密码和私钥，恢复后需要重新输入。")
+        }
+        // 数据库健康警告：磁盘库打不开已重建 / 被迫退到内存库。
+        // 内存库那支不清除标记（条件还在，每次进列表都该再提示）。
+        .alert("服务器数据库", isPresented: $showStoreHealthAlert) {
+            Button("知道了", role: .cancel) {
+                store.storeRecoveryHappened = false
+            }
+        } message: {
+            if store.isInMemoryStore {
+                Text("本地服务器数据库打不开，而且重建也失败了，现在列表只保存在内存里：重启手机后添加的服务器会丢失。请重装 App 后重新添加服务器。")
+            } else {
+                Text("本地服务器数据库损坏打不开，已新建一个空数据库。之前添加的服务器需要重新添加，之后添加的会正常保存。")
+            }
         }
     }
 

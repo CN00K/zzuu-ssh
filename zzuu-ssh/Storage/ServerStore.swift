@@ -72,12 +72,32 @@ final class ServerStore {
         }
     }
 
+    /// 磁盘库打不开、已挪走旧库重建过一次（本次启动）：列表页弹一次提示，
+    /// 之前加的服务器已不在新库里；只置一次，提示关掉后清掉，不再弹。
+    var storeRecoveryHappened = false
+    /// 极端兜底：重建新库也失败、被迫退到内存库。此时列表仍能打开，
+    /// 但重启会丢数据；列表页每次出现都弹警告，直到重装修好。
+    var isInMemoryStore = false
+
     init(isBackgroundLaunch: Bool = false) {
         do {
             self.container = try ModelContainer(for: Server.self)
         } catch {
-            // 磁盘库打不开时退到内存库，保证列表页仍能打开，不崩
-            self.container = try! ModelContainer(for: Server.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+            // 磁盘库打不开时绝不能悄悄退到内存库：之前就是这么丢数据的——
+            // 内存里的服务器看着正常，手机一重启全没了，列表还扮成空态。
+            // 先把打不开的旧库文件挪到一边（不删，留着以后抢救），再建一个
+            // 新的磁盘库；这次起添加的服务器正常落盘。建新库也失败时才退到
+            // 内存库，并立旗让列表页警告用户。
+            NSLog("ServerStore: 磁盘数据库打不开：%@，挪走旧库重建。", error.localizedDescription)
+            Self.quarantineBrokenStore()
+            do {
+                self.container = try ModelContainer(for: Server.self)
+                storeRecoveryHappened = true
+            } catch {
+                NSLog("ServerStore: 重建数据库也失败：%@，退到内存库（重启会丢数据）。", error.localizedDescription)
+                self.container = try! ModelContainer(for: Server.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+                isInMemoryStore = true
+            }
         }
         self.context = ModelContext(container)
         if isBackgroundLaunch {
@@ -104,6 +124,20 @@ final class ServerStore {
             KeychainStore.shared.deleteSecrets(for: orphanID)
         }
         UserDefaults.standard.removeObject(forKey: Self.quickConnectCandidateIDKey)
+    }
+
+    /// 把打不开的 SwiftData 库文件（default.store + -wal + -shm）挪到一边，
+    /// 让重建能拿到一个干净的新库。文件只改名、不删除：旧库里的服务器记录
+    /// 还在磁盘上，以后有办法能抢救回来。
+    private static func quarantineBrokenStore() {
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        let stamp = Int(Date().timeIntervalSince1970)
+        for suffix in ["", "-wal", "-shm"] {
+            let url = support.appendingPathComponent("default.store\(suffix)")
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            let dest = support.appendingPathComponent("default.store.corrupt-\(stamp)\(suffix)")
+            try? FileManager.default.moveItem(at: url, to: dest)
+        }
     }
 
     /// 后台启动时跳过的启动工作，回到前台补跑（第 8 轮 M-08）。
