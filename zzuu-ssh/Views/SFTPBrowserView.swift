@@ -88,6 +88,9 @@ struct SFTPBrowserView: View {
     @State private var selection: Set<String> = []
     @State private var showMoveSheet = false
     @State private var showBatchDeleteConfirm = false
+    /// 剪贴板：复制/剪切的条目 + 是剪切还是复制；只在内存里，不持久化。
+    /// SFTP v3 没有服务端复制操作，复制是下载到临时目录再上传。
+    @State private var clipboard: (entries: [SFTPEntry], isCut: Bool)?
 
     // MARK: v3 状态（U13 双窗格 / U14 拖拽 / 服务器间直传）
 
@@ -297,6 +300,10 @@ struct SFTPBrowserView: View {
             // U17：多选模式底部批量操作栏。
             if isSelecting {
                 batchActionBar
+            }
+            // 剪贴板非空时底部剪贴板栏：粘贴到当前目录 / 清除。
+            if clipboard != nil {
+                clipboardBar
             }
         }
     }
@@ -815,6 +822,12 @@ struct SFTPBrowserView: View {
                             permissionEntry = entry
                             showPermissionsSheet = true
                         }
+                        Button("复制") {
+                            copyEntries([entry])
+                        }
+                        Button("剪切") {
+                            cutEntries([entry])
+                        }
                         if !entry.isDirectory {
                             Button("下载/分享") { downloadAndShare(entry) }
                             // v3：远程 → 本地（走队列下载，完成后移到 Documents）。
@@ -888,6 +901,24 @@ struct SFTPBrowserView: View {
             }
             .disabled(selection.isEmpty)
             Divider()
+            batchBarButton(title: "复制", systemImage: "doc.on.doc") {
+                copyEntries(selectedEntries)
+                withAnimation {
+                    editMode = .inactive
+                    selection.removeAll()
+                }
+            }
+            .disabled(selection.isEmpty)
+            Divider()
+            batchBarButton(title: "剪切", systemImage: "scissors") {
+                cutEntries(selectedEntries)
+                withAnimation {
+                    editMode = .inactive
+                    selection.removeAll()
+                }
+            }
+            .disabled(selection.isEmpty)
+            Divider()
             batchBarButton(title: "取消", systemImage: "xmark") {
                 withAnimation {
                     editMode = .inactive
@@ -897,6 +928,47 @@ struct SFTPBrowserView: View {
         }
         // 第 5 轮 U-24：固定高 52 在大字号下会纵向裁掉 caption 按钮，
         // 改最小高，内容长了栏跟着长高。
+        .frame(minHeight: 52)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) {
+            Divider()
+        }
+    }
+
+    /// 剪贴板栏（仿 batchActionBar 的样式）：左面显示已复制/剪切几项，
+    /// 右面是粘贴与清除。复制粘贴后剪贴板保留，可再贴到别的目录；
+    /// 剪切粘贴后清空（源文件已经搬走了）。
+    private var clipboardBar: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: clipboard?.isCut == true ? "scissors" : "doc.on.doc")
+                Text(clipboard.map { "已\($0.isCut ? "剪切" : "复制") \($0.entries.count) 项" } ?? "")
+                    .font(.caption)
+            }
+            .frame(maxWidth: .infinity)
+            Divider()
+            Button {
+                pasteClipboard()
+            } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: "doc.on.clipboard")
+                    Text("粘贴")
+                        .font(.caption)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            Divider()
+            Button {
+                clipboard = nil
+            } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: "xmark")
+                    Text("清除")
+                        .font(.caption)
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
         .frame(minHeight: 52)
         .background(.ultraThinMaterial)
         .overlay(alignment: .top) {
@@ -1154,6 +1226,116 @@ struct SFTPBrowserView: View {
         }
     }
 
+    // MARK: - 复制 / 剪切 / 粘贴（剪贴板）
+
+    /// 剪贴板：记下要复制的条目（复制不搬东西，粘贴时才下载再上传）。
+    private func copyEntries(_ entries: [SFTPEntry]) {
+        guard !entries.isEmpty else { return }
+        clipboard = (entries: entries, isCut: false)
+    }
+
+    /// 剪贴板：记下要剪切的条目（粘贴时 rename 过去）。
+    private func cutEntries(_ entries: [SFTPEntry]) {
+        guard !entries.isEmpty else { return }
+        clipboard = (entries: entries, isCut: true)
+    }
+
+    /// 粘贴剪贴板到当前目录：剪切走 rename，复制走下载再上传；跑完刷新，
+    /// 失败进 errorMessage。剪切粘贴后清空剪贴板（源文件已经搬走了），
+    /// 复制粘贴后保留（可再贴到别的目录，点“清除”才清掉）。
+    private func pasteClipboard() {
+        guard let sftp, let board = clipboard else { return }
+        // 开贴前拍下目标目录与当时的名字集合：粘贴在 Task 里跑，跑的时候
+        // 用户可能已经切了目录，拿 live 的 entries/currentPath 对会错。
+        let destDir = currentPath
+        var usedNames = Set(entries.map(\.name))
+        // 先在主线程把每项的目标路径算好，Task 里只按单子执行，不改共享状态
+        //（Task 闭包里改捕获的 var 在 Swift 6 下编不过）。
+        var jobs: [(entry: SFTPEntry, destPath: String)] = []
+        for entry in board.entries {
+            if board.isCut {
+                // 源和目标同一目录：没东西可移，跳过。
+                let parentDir = (entry.path as NSString).deletingLastPathComponent
+                guard parentDir != destDir else { continue }
+                // 目标已存在同名：rename 会静默覆盖（OpenSSH），先拦截报错，
+                // 一项都不动。
+                if usedNames.contains(entry.name) {
+                    errorMessage = "目标已存在同名文件：\(entry.name)，未覆盖。"
+                    return
+                }
+                usedNames.insert(entry.name)
+                jobs.append((entry: entry, destPath: joinPath(destDir, entry.name)))
+            } else {
+                let destName = uniqueCopyName(for: entry.name, isDirectory: entry.isDirectory, existingNames: usedNames)
+                usedNames.insert(destName)
+                jobs.append((entry: entry, destPath: joinPath(destDir, destName)))
+            }
+        }
+        guard !jobs.isEmpty else { return }
+        if board.isCut {
+            clipboard = nil
+        }
+        Task {
+            do {
+                for job in jobs {
+                    if board.isCut {
+                        try await sftp.rename(from: job.entry.path, to: job.destPath)
+                    } else {
+                        try await copyRemoteEntry(job.entry, client: sftp, to: job.destPath)
+                    }
+                }
+                await loadCurrentDirectory()
+            } catch {
+                errorMessage = error.localizedDescription
+                await loadCurrentDirectory()
+            }
+        }
+    }
+
+    /// 复制一个远端条目到目标路径：文件先下载到临时目录再上传；
+    /// 目录递归（listDirectory + createDirectory 逐层拷）。临时文件
+    /// 用 UUID 前缀（与 downloadAndShare 同款写法），走完就删。
+    private func copyRemoteEntry(_ entry: SFTPEntry, client: SFTPClient, to destPath: String) async throws {
+        if entry.isDirectory {
+            try await client.createDirectory(at: destPath)
+            let children = try await client.listDirectory(entry.path)
+            for child in children {
+                try await copyRemoteEntry(child, client: client, to: joinPath(destPath, child.name))
+            }
+        } else {
+            let localURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString + "-" + entry.name)
+            defer { try? FileManager.default.removeItem(at: localURL) }
+            try await client.download(remotePath: entry.path, to: localURL)
+            try await client.upload(localURL: localURL, to: destPath)
+        }
+    }
+
+    /// 粘贴复制时目标同名：自动改名“ 副本”/“ 副本 2”（文件在扩展名前加，
+    /// 目录直接追加）。只对调用时传进来的名字集合判重，调用方负责
+    /// 把每贴一个的新名也记进去（同一批里两个同名也能区分）。
+    private func uniqueCopyName(for name: String, isDirectory: Bool, existingNames: Set<String>) -> String {
+        guard existingNames.contains(name) else { return name }
+        // 文件只拆最后一个扩展名："a.tar.gz" → "a.tar 副本.gz"；
+        // 目录或无扩展名直接追加。
+        let base: String
+        let ext: String
+        if isDirectory || !name.contains(".") {
+            base = name
+            ext = ""
+        } else {
+            let pathExtension = URL(fileURLWithPath: name).pathExtension
+            ext = pathExtension.isEmpty ? "" : "." + pathExtension
+            base = String(name.dropLast(ext.count))
+        }
+        var n = 1
+        while true {
+            let candidate = n == 1 ? "\(base) 副本\(ext)" : "\(base) 副本 \(n)\(ext)"
+            if !existingNames.contains(candidate) { return candidate }
+            n += 1
+        }
+    }
+
     private func renameEntry(_ entry: SFTPEntry, to newName: String) {
         guard let sftp else { return }
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1350,6 +1532,8 @@ struct SFTPBrowserView: View {
     /// 网格用的直传/下载到本地菜单项（列表里是内联写的同一套，见 entryList）。
     @ViewBuilder
     private func transferMenuItems(for entry: SFTPEntry) -> some View {
+        Button("复制") { copyEntries([entry]) }
+        Button("剪切") { cutEntries([entry]) }
         Button("修改权限") {
             permissionEntry = entry
             showPermissionsSheet = true
