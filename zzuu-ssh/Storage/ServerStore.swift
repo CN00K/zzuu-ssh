@@ -80,26 +80,38 @@ final class ServerStore {
     var isInMemoryStore = false
 
     init(isBackgroundLaunch: Bool = false) {
+        // 抢救被旧修法挪走的好库（根因，2026-12-04 真机复现）：
+        // 状态告警三项默认全开，BGTask 每次启动都提交；手机重启后系统
+        // 可能在首次解锁前就把 App 拉起来跑后台任务，那时库文件还受
+        // 保护、打不开。旧修法把“打不开”一律当成“库坏了”，挪走旧库
+        // 重建，结果把好好的库毁了，前台再打开就是个空库，还不报错。
+        // 活库不存在、或活库是空的，而被挪走的旧库还在时，把最新一套挪回来。
+        Self.rescueQuarantinedStoreIfNeeded()
+        var container: ModelContainer
+        var inMemory = false
         do {
-            self.container = try ModelContainer(for: Server.self)
-        } catch {
-            // 磁盘库打不开时绝不能悄悄退到内存库：之前就是这么丢数据的——
-            // 内存里的服务器看着正常，手机一重启全没了，列表还扮成空态。
-            // 先把打不开的旧库文件挪到一边（不删，留着以后抢救），再建一个
-            // 新的磁盘库；这次起添加的服务器正常落盘。建新库也失败时才退到
-            // 内存库，并立旗让列表页警告用户。
-            NSLog("ServerStore: 磁盘数据库打不开：%@，挪走旧库重建。", error.localizedDescription)
-            Self.quarantineBrokenStore()
-            do {
-                self.container = try ModelContainer(for: Server.self)
-                storeRecoveryHappened = true
-            } catch {
-                NSLog("ServerStore: 重建数据库也失败：%@，退到内存库（重启会丢数据）。", error.localizedDescription)
-                self.container = try! ModelContainer(for: Server.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-                isInMemoryStore = true
+            container = try ModelContainer(for: Server.self)
+            // 活库是空的、但有被挪走的旧库：上次前台启动已建了个空库挡住了。
+            // 把空库挪到一边，旧库挪回来重开一次。
+            if (try? ModelContext(container).fetchCount(FetchDescriptor<Server>())) == 0,
+               Self.newestCorruptStamp() != nil {
+                Self.moveAsideLiveStore()
+                Self.moveBackNewestCorrupt()
+                container = try ModelContainer(for: Server.self)
             }
+        } catch {
+            // 打不开可能只是暂时的（锁屏、后台拉起），绝不能动旧库文件：
+            // 这次启动只用内存库，旧库原地不动，下次解锁后正常打开就全回来了。
+            NSLog("ServerStore: 磁盘数据库打不开（可能只是暂时的）：%@，这次启动用内存库，旧库不动。", error.localizedDescription)
+            container = try! ModelContainer(for: Server.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+            inMemory = true
         }
+        self.container = container
+        self.isInMemoryStore = inMemory
         self.context = ModelContext(container)
+        // 备份恢复：磁盘库是空的、但备份文件里有服务器时，从备份恢复。
+        // 密码/私钥在 Keychain 里按 id 存，备份里带 id，恢复后凭据还能用。
+        restoreFromBackupIfNeeded()
         if isBackgroundLaunch {
             // (第 8 轮 M-08) 后台启动（BGTask 拉起）：Spotlight 全量索引与
             // CloudKit 拉取都挤占 25 秒后台预算，且与告警检查无关；跳过，
@@ -126,18 +138,104 @@ final class ServerStore {
         UserDefaults.standard.removeObject(forKey: Self.quickConnectCandidateIDKey)
     }
 
-    /// 把打不开的 SwiftData 库文件（default.store + -wal + -shm）挪到一边，
-    /// 让重建能拿到一个干净的新库。文件只改名、不删除：旧库里的服务器记录
-    /// 还在磁盘上，以后有办法能抢救回来。
-    private static func quarantineBrokenStore() {
+    /// 被挪走的旧库文件 default.store.corrupt-<时间戳>[ -wal/-shm] 里最新一套的时间戳；
+    /// 没有返回 nil。旧修法（2026-12-03）把打不开的库挪到这里，2026-12-04
+    /// 证实那是误伤：手机重启后后台拉起时库文件受保护、暂时打不开。
+    private static func newestCorruptStamp() -> Int? {
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        let prefix = "default.store.corrupt-"
+        let files = (try? FileManager.default.contentsOfDirectory(at: support, includingPropertiesForKeys: nil)) ?? []
+        var stamps = Set<Int>()
+        for url in files {
+            let name = url.lastPathComponent
+            guard name.hasPrefix(prefix) else { continue }
+            let rest = String(name.dropFirst(prefix.count))
+            let stampStr = rest.split(separator: "-").first.map(String.init) ?? rest
+            if let stamp = Int(stampStr) { stamps.insert(stamp) }
+        }
+        return stamps.max()
+    }
+
+    /// 把最新一套被挪走的旧库挪回原位（default.store[ -wal/-shm]）。
+    /// 挪不回来（比如还锁着）就原样不动，下次启动再试；只改名、不删除。
+    private static func moveBackNewestCorrupt() {
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+              let stamp = newestCorruptStamp() else { return }
+        for suffix in ["", "-wal", "-shm"] {
+            let src = support.appendingPathComponent("default.store.corrupt-\(stamp)\(suffix)")
+            let dst = support.appendingPathComponent("default.store\(suffix)")
+            guard FileManager.default.fileExists(atPath: src.path) else { continue }
+            do {
+                try FileManager.default.moveItem(at: src, to: dst)
+            } catch {
+                NSLog("ServerStore: 挪回旧库失败：%@", src.lastPathComponent)
+            }
+        }
+    }
+
+    /// 活库不存在时，把被挪走的旧库挪回来（触发器 A）。
+    private static func rescueQuarantinedStoreIfNeeded() {
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        let live = support.appendingPathComponent("default.store")
+        guard !FileManager.default.fileExists(atPath: live.path) else { return }
+        guard newestCorruptStamp() != nil else { return }
+        moveBackNewestCorrupt()
+        NSLog("ServerStore: 活库不存在，已把被挪走的旧库挪回原位。")
+    }
+
+    /// 把现在的活库挪到一边（default.store.empty-<时间戳>），只改名、不删除。
+    /// 触发器 B 用：活库是空的、旧库还在时，先挪走空库再挪回旧库。
+    private static func moveAsideLiveStore() {
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
         let stamp = Int(Date().timeIntervalSince1970)
         for suffix in ["", "-wal", "-shm"] {
-            let url = support.appendingPathComponent("default.store\(suffix)")
-            guard FileManager.default.fileExists(atPath: url.path) else { continue }
-            let dest = support.appendingPathComponent("default.store.corrupt-\(stamp)\(suffix)")
-            try? FileManager.default.moveItem(at: url, to: dest)
+            let src = support.appendingPathComponent("default.store\(suffix)")
+            guard FileManager.default.fileExists(atPath: src.path) else { continue }
+            let dst = support.appendingPathComponent("default.store.empty-\(stamp)\(suffix)")
+            try? FileManager.default.moveItem(at: src, to: dst)
         }
+    }
+
+    /// 服务器列表的 JSON 备份（不含密码/私钥）：每次落盘后重写一份；
+    /// 磁盘库出问题导致列表为空时，启动时从这里恢复。id 跟 Keychain
+    /// 里的凭据对得上，恢复后密码不用重填。
+    private struct ServerBackupDTO: Codable {
+        var id: UUID
+        var name: String
+        var host: String
+        var port: Int
+        var username: String
+        var group: String
+        var authMethod: String
+        var isFavorite: Bool
+        var colorTag: String
+    }
+
+    private static func backupFileURL() -> URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("zzuu-ssh-servers-backup.json")
+    }
+
+    /// 写备份：读失败（fetch 返回 nil）时不动备份，别用读失败扮成的
+    /// 空列表覆盖它；真空（删光了）才写空备份。
+    private func writeBackup() {
+        guard let url = Self.backupFileURL(), let dtos = fetchServers()?.map({
+            ServerBackupDTO(id: $0.id, name: $0.name, host: $0.host, port: $0.port, username: $0.username, group: $0.group, authMethod: $0.authMethod.rawValue, isFavorite: $0.isFavorite, colorTag: $0.colorTag)
+        }) else { return }
+        guard let data = try? JSONEncoder().encode(dtos) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    private func restoreFromBackupIfNeeded() {
+        guard fetchServers()?.isEmpty == true, let url = Self.backupFileURL(),
+              let data = try? Data(contentsOf: url),
+              let dtos = try? JSONDecoder().decode([ServerBackupDTO].self, from: data),
+              !dtos.isEmpty else { return }
+        for dto in dtos {
+            context.insert(Server(id: dto.id, name: dto.name, host: dto.host, port: dto.port, username: dto.username, group: dto.group, authMethod: AuthMethod(rawValue: dto.authMethod) ?? .password, isFavorite: dto.isFavorite, colorTag: dto.colorTag))
+        }
+        save()
+        NSLog("ServerStore: 磁盘库是空的，已从备份恢复 %ld 台服务器。", dtos.count)
     }
 
     /// 后台启动时跳过的启动工作，回到前台补跑（第 8 轮 M-08）。
@@ -151,20 +249,25 @@ final class ServerStore {
         Task { await CloudSyncService.shared.pullNow() }
     }
 
-    /// 全部服务器，按 group、name 排序（列表每次读时现查，不缓存）
-    var servers: [Server] {
+    /// 读失败返回 nil（调用方区分“真空”和“读失败”）；成功返回列表（可能为空）。
+    private func fetchServers() -> [Server]? {
         let descriptor = FetchDescriptor<Server>(
             sortBy: [SortDescriptor(\.group), SortDescriptor(\.name)]
         )
-        // (第 8 轮 L-10) 读失败不再扮成空列表：磁盘库打不开时列表页会显示
-        // “还没有服务器”的空态，用户会以为服务器全丢了；记一条日志，
-        // 返回空数组的行为本身不变（返回类型不改，不牵连调用方）。
         do {
             return try context.fetch(descriptor)
         } catch {
             NSLog("ServerStore: 读取服务器列表失败：%@", error.localizedDescription)
-            return []
+            return nil
         }
+    }
+
+    /// 全部服务器，按 group、name 排序（列表每次读时现查，不缓存）
+    var servers: [Server] {
+        // (第 8 轮 L-10) 读失败不再扮成空列表：磁盘库打不开时列表页会显示
+        // “还没有服务器”的空态，用户会以为服务器全丢了；记一条日志，
+        // 返回空数组的行为本身不变（返回类型不改，不牵连调用方）。
+        fetchServers() ?? []
     }
 
     /// 按分组归类的服务器；group 为 "" 的归到“未分组”键下
@@ -466,5 +569,7 @@ final class ServerStore {
         } catch {
             NSLog("ServerStore: 保存服务器列表失败：%@", error.localizedDescription)
         }
+        // 每次落盘后重写一份 JSON 备份：磁盘库再出问题，启动时能从这里恢复。
+        writeBackup()
     }
 }
