@@ -209,7 +209,7 @@ struct AddServerView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
                 .background(isSelected ? Color.mistAccent : Color.clear)
-                .foregroundStyle(isSelected ? .white : Color.primary)
+                .foregroundStyle(isSelected ? Color.mistOnAccent : Color.primary)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)

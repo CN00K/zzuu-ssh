@@ -134,7 +134,7 @@ enum SyntaxHighlighter {
             apply(pattern: pattern, color: UIColor.systemBlue, in: result, fullRange: fullRange)
         }
 
-        // JSON：key（冒号前的 "xxx"）染成雾蓝系的 systemTeal，值已由字符串规则染过。
+        // JSON：key（冒号前的 "xxx"）染成 systemTeal，值已由字符串规则染过。
         if language == .json {
             apply(pattern: "\"(?:[^\"\\\\]|\\\\.)*\"(?=\\s*:)",
                   color: UIColor.systemTeal, in: result, fullRange: fullRange)

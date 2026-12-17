@@ -1,8 +1,10 @@
-//  zzuu-ssh — dsh-go 雾蓝玻璃主题：颜色与卡片/背景样式
+//  zzuu-ssh — 黑玻璃银白主题（与 App 图标统一）：颜色与卡片/背景样式
+//  token 名沿用 mist*，避免改动各 View 调用方；取值已全部换成黑/银白灰阶，
+//  语义色（成功/警告/危险）保留原色相，只去掉雾蓝。
 import SwiftUI
 
 extension Color {
-    /// 十六进制初始化，例：Color(hex: 0x4B67B4)
+    /// 十六进制初始化，例：Color(hex: 0x1C1C1F)
     init(hex: UInt32, opacity: Double = 1) {
         self.init(
             .sRGB,
@@ -22,24 +24,26 @@ extension Color {
         })
     }
 
-    /// 强调色雾蓝：浅色 #4B67B4 / 深色 #97B1F0
-    static var mistAccent: Color { adaptive(light: 0x4B67B4, dark: 0x97B1F0) }
+    /// 强调色：浅色石墨黑 #1C1C1F / 深色银白 #E9E9EE（与图标浮雕同色）
+    static var mistAccent: Color { adaptive(light: 0x1C1C1F, dark: 0xE9E9EE) }
+    /// 强调色底上的前景：浅色白 / 深色近黑（银白底配白字看不见，必须反转）
+    static var mistOnAccent: Color { adaptive(light: 0xFFFFFF, dark: 0x111113) }
 
-    /// 页面渐变顶部：深色 #1D222C / 浅色 #EBF1FE
-    static var pageTop: Color { adaptive(light: 0xEBF1FE, dark: 0x1D222C) }
-    /// 页面渐变底部：深色 #1B1C23 / 浅色 #F6F7FC
-    static var pageBottom: Color { adaptive(light: 0xF6F7FC, dark: 0x1B1C23) }
+    /// 页面渐变顶部：深色黑玻璃 #17171A / 浅色银白 #F4F4F6
+    static var pageTop: Color { adaptive(light: 0xF4F4F6, dark: 0x17171A) }
+    /// 页面渐变底部：深色纯黑 #000000 / 浅色银灰 #E9E9ED
+    static var pageBottom: Color { adaptive(light: 0xE9E9ED, dark: 0x000000) }
 
-    /// 卡片底色：深色 #272C36 / 浅色 #EEF1F9
-    static var cardBackground: Color { adaptive(light: 0xEEF1F9, dark: 0x272C36) }
+    /// 卡片底色：深色 #1E1E22 / 浅色 #FAFAFC
+    static var cardBackground: Color { adaptive(light: 0xFAFAFC, dark: 0x1E1E22) }
 
-    /// 终端底色：#1C1F28（不纯黑；终端始终深底，浅色模式下也一样）
-    static var terminalBackground: Color { Color(hex: 0x1C1F28) }
+    /// 终端底色：#0B0B0D（近黑玻璃；终端始终深底，浅色模式下也一样）
+    static var terminalBackground: Color { Color(hex: 0x0B0B0D) }
 
-    /// 主文字：深色 #E9EBF1 / 浅色 #1E232E
-    static var mistPrimaryText: Color { adaptive(light: 0x1E232E, dark: 0xE9EBF1) }
-    /// 次级文字：深色 #A7ADBA / 浅色 #4F5562
-    static var mistSecondaryText: Color { adaptive(light: 0x4F5562, dark: 0xA7ADBA) }
+    /// 主文字：深色 #F2F2F5 / 浅色 #141416
+    static var mistPrimaryText: Color { adaptive(light: 0x141416, dark: 0xF2F2F5) }
+    /// 次级文字：深色 #A7A7B0 / 浅色 #5A5A61
+    static var mistSecondaryText: Color { adaptive(light: 0x5A5A61, dark: 0xA7A7B0) }
 
     /// 语义色：成功——浅色 #337250 / 深色提亮 #5CB98A（深色底正文对比度，
     /// 第 5 轮审计 U-02：固定深色调在深底上只有约 2–3:1）。
@@ -48,21 +52,21 @@ extension Color {
     static var mistWarning: Color { adaptive(light: 0x936123, dark: 0xD9A45B) }
     /// 语义色：危险——浅色 #A54743 / 深色提亮 #D98A86
     static var mistDanger: Color { adaptive(light: 0xA54743, dark: 0xD98A86) }
-    /// 语义色：信息——浅色 #2971A7 / 深色提亮 #6FA8C9
-    static var mistInfo: Color { adaptive(light: 0x2971A7, dark: 0x6FA8C9) }
+    /// 语义色：信息——银灰，浅色 #5A5A61 / 深色 #C7C7CF（原雾蓝信息色已去蓝）
+    static var mistInfo: Color { adaptive(light: 0x5A5A61, dark: 0xC7C7CF) }
 }
 
 extension View {
-    /// 雾蓝玻璃卡片：squircle continuous 圆角 16、玻璃质感 ultraThinMaterial +
+    /// 黑玻璃卡片：squircle continuous 圆角 16、玻璃质感 ultraThinMaterial +
     /// 发丝描边 + 轻阴影
     func mistGlassCard() -> some View {
         self
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
             )
-            .shadow(color: Color.black.opacity(0.08), radius: 8, x: 0, y: 2)
+            .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 2)
     }
 
     /// 页面背景：pageTop → pageBottom 竖向渐变铺满全屏

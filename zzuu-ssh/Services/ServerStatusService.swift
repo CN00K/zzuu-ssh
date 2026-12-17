@@ -24,6 +24,28 @@ struct ServerStatus: Equatable {
     var diskTotalGB: Double?
     /// 磁盘使用率 0–100（df 的 Use% 列）；读不到时为 nil。
     var diskPercent: Double?
+    /// 磁盘可用 GB（df 的 Available 列）；读不到时为 nil。
+    var diskAvailableGB: Double? = nil
+    /// CPU 核数（nproc）；读不到时为 nil。
+    var cpuCoreCount: Int? = nil
+    /// 负载 1/5/15 分钟（/proc/loadavg）；读不到时为 nil。
+    var load1: Double? = nil
+    var load5: Double? = nil
+    var load15: Double? = nil
+    /// 在线时长秒（/proc/uptime）；读不到时为 nil。
+    var uptimeSeconds: Double? = nil
+    /// 网卡累计收/发字节（/proc/net/dev，非 lo 合计）；速率差分用。
+    var netRxBytesTotal: Double? = nil
+    var netTxBytesTotal: Double? = nil
+    /// 网络下行/上行速率 B/s：与上一采样差分，首采/计数回退时为 nil
+    /// （UI 显示“采样中”，不猜 0）。
+    var netRxBytesPerSec: Double? = nil
+    var netTxBytesPerSec: Double? = nil
+    /// os-release 识别（系统图标用）：ID / NAME / VERSION_ID / PRETTY_NAME。
+    var osID: String? = nil
+    var osName: String? = nil
+    var osVersion: String? = nil
+    var osPrettyName: String? = nil
     /// 本次快照时间。
     var updatedAt: Date
 
@@ -55,11 +77,16 @@ final class ServerStatusService {
     var isLoading = false
     /// 最近一次失败的中文原因；成功后清空。
     var errorMessage: String?
+    /// 最近采样历史（卡片折线用）：只在内存里，最多 60 点，
+    /// 离开页面停轮询后不再增长；不落盘。
+    var history: [ServerStatus] = []
 
     private var pollTask: Task<Void, Never>?
 
-    /// 轮询间隔（秒）：v3 定 10 秒，别改密。
+    /// 轮询间隔（秒）：列表卡片维持 10 秒；详情页传 3 秒（见 startPolling）。
     static let pollIntervalSeconds: UInt64 = 10
+    /// 本实例的轮询间隔：startPolling 时定，默认 10 秒。
+    private var baseIntervalSeconds: UInt64 = ServerStatusService.pollIntervalSeconds
 
     /// 前台轮询的单次超时（秒，第 9 轮 H-01）：以前走 exec 默认 600 秒，
     /// 死服务器挂起时单路卡 600 秒、循环串行、整张卡无新快照；30 秒是
@@ -77,8 +104,8 @@ final class ServerStatusService {
     private var currentPollIntervalSeconds: UInt64 {
         let backoff: UInt64
         switch consecutiveFailures {
-        case 0: backoff = Self.pollIntervalSeconds
-        case 1: backoff = 30
+        case 0: backoff = baseIntervalSeconds
+        case 1: backoff = max(baseIntervalSeconds, 10)
         default: backoff = 60
         }
         if ProcessInfo.processInfo.isLowPowerModeEnabled {
@@ -109,6 +136,10 @@ final class ServerStatusService {
     /// 时把 loading 熄掉）。
     private var pollGeneration = 0
 
+    /// 本实例上次查的服务器：视图复用换了服务器时清旧状态/历史，
+    /// 网络速率不跨机差分、折线不串台。
+    private var boundServerID: UUID?
+
     /// 拉一次（不轮询）。抛错时 errorMessage 置中文原因，status 保持上一次的值。
     /// forceRefresh（第 9 轮 M-01）：后台路径传 true——后台查的是“现在是否超标”，
     /// 不能拿前台 10 秒内的缓存快照当本次结果；前台轮询默认 false，走缓存去重。
@@ -117,15 +148,23 @@ final class ServerStatusService {
     }
 
     private func fetchOnce(server: Server, generation: Int, timeoutSeconds: Int64? = nil, forceRefresh: Bool = false) async {
+        if boundServerID != server.id {
+            boundServerID = server.id
+            status = nil
+            history = []
+            consecutiveFailures = 0
+        }
         if status == nil { isLoading = true }
         defer { if generation == pollGeneration { isLoading = false } }
         // (第 9 轮 M-01) 缓存命中：10 秒内的快照直接用，不发 exec；缓存命中
         // 本身就是“10 秒内刚连通过”的证据，退避计数清零（H-01），reachable
         // 也按成功写（只在值变了时写，L-03）。
         if !forceRefresh, let cached = Self.sharedSnapshotCache[server.id],
-           Date().timeIntervalSince(cached.updatedAt) < Double(Self.pollIntervalSeconds) {
+           Date().timeIntervalSince(cached.updatedAt) < Double(baseIntervalSeconds) {
             guard generation == pollGeneration else { return }
             status = cached
+            appendHistory(cached)
+            mergeDistro(into: server, from: cached)
             errorMessage = nil
             consecutiveFailures = 0
             if server.lastKnownReachable != true { server.lastKnownReachable = true }
@@ -138,14 +177,30 @@ final class ServerStatusService {
                 timeoutSeconds: timeoutSeconds
             )
             // 解析放后台线程（.utility），输出只有几 KB，但规矩照做。
-            let parsed = await Task.detached(priority: .utility) {
+            var parsed = await Task.detached(priority: .utility) {
                 Self.parse(output: output)
             }.value
             // 旧代的 fetch 回来了：丢弃，不写 status（C-04）。
             guard generation == pollGeneration else { return }
+            // 网络速率：与上一采样（本实例或共享缓存）的累计计数差分；
+            // 首采、计数回退（重启/网卡重置）或间隔太短时留 nil。
+            let previous = status ?? Self.sharedSnapshotCache[server.id]
+            if let previous {
+                let dt = parsed.updatedAt.timeIntervalSince(previous.updatedAt)
+                if dt > 0.5 {
+                    if let rx = parsed.netRxBytesTotal, let prevRx = previous.netRxBytesTotal, rx >= prevRx {
+                        parsed.netRxBytesPerSec = (rx - prevRx) / dt
+                    }
+                    if let tx = parsed.netTxBytesTotal, let prevTx = previous.netTxBytesTotal, tx >= prevTx {
+                        parsed.netTxBytesPerSec = (tx - prevTx) / dt
+                    }
+                }
+            }
             // (第 9 轮 M-01) 成功即写缓存，供另一路（详情页/卡片墙）去重。
             Self.sharedSnapshotCache[server.id] = parsed
             status = parsed
+            appendHistory(parsed)
+            mergeDistro(into: server, from: parsed)
             errorMessage = nil
             // (第 9 轮 H-01) 成功一次退避清零。
             consecutiveFailures = 0
@@ -173,13 +228,49 @@ final class ServerStatusService {
         }
     }
 
+    /// 历史点：同时间戳不重复入列，最多留 60 点（折线数据量小，滚动不卡）。
+    private func appendHistory(_ snapshot: ServerStatus) {
+        if history.last?.updatedAt == snapshot.updatedAt { return }
+        history.append(snapshot)
+        if history.count > 60 { history.removeFirst(history.count - 60) }
+    }
+
+    /// 拉状态时顺带识别到系统，就回写进现有 environmentSnapshotJSON 缓存
+    /// （保留已装软件等旧字段）；只在识别结果变了时写，避免每轮脏标记。
+    /// 只写内存字段不强制落盘（同 lastKnownReachable 的口径），详情页
+    /// 环境检测刷新时会一并落盘。
+    private func mergeDistro(into server: Server, from status: ServerStatus) {
+        guard status.osID != nil || status.osName != nil else { return }
+        var snapshot = EnvironmentSnapshot.decode(json: server.environmentSnapshotJSON)
+            ?? EnvironmentSnapshot()
+        // 先算合并结果再比：本轮解析缺字段时保留旧值，合并后与旧快照
+        // 相同就直接返回，避免每轮重写模型、顶掉「检测于」时间。
+        let mergedID = status.osID ?? snapshot.id
+        let mergedOS = status.osName ?? snapshot.os
+        let mergedVersion = status.osVersion ?? snapshot.version
+        let mergedPrettyName = status.osPrettyName ?? snapshot.prettyName
+        guard snapshot.id != mergedID || snapshot.os != mergedOS
+                || snapshot.version != mergedVersion
+                || snapshot.prettyName != mergedPrettyName else { return }
+        snapshot.id = mergedID
+        snapshot.os = mergedOS
+        snapshot.version = mergedVersion
+        snapshot.prettyName = mergedPrettyName
+        if let json = snapshot.encode() {
+            server.environmentSnapshotJSON = json
+            server.environmentUpdatedAt = Date()
+        }
+    }
+
     /// 开始轮询：先拉一次，之后按当前间隔拉一次（基础 10 秒，失败退避、
     /// 低电量放宽，第 9 轮 H-01 + L-01）。重复调用不重复起任务。
     /// 轮询 Task 只弱持有 self：调用方（详情页 / 卡片）离开时调 stopPolling；
     /// 万一没调，self 释放后下一轮循环条件即失败、任务自己退出，不会
     /// 一直拿着已释放的服务轮询下去。
-    func startPolling(server: Server) {
+    /// intervalSeconds：列表卡片默认 10 秒；详情页传 3 秒看折线动起来。
+    func startPolling(server: Server, intervalSeconds: UInt64 = ServerStatusService.pollIntervalSeconds) {
         guard pollTask == nil else { return }
+        baseIntervalSeconds = max(1, intervalSeconds)
         pollGeneration += 1
         let generation = pollGeneration
         pollTask = Task { @MainActor [weak self] in
@@ -218,7 +309,17 @@ final class ServerStatusService {
         "echo __ZZUU_MEMINFO__",
         "cat /proc/meminfo 2>/dev/null | head -n 5",
         "echo __ZZUU_DISK__",
-        "df -k / 2>/dev/null",
+        "df -kP / 2>/dev/null",
+        "echo __ZZUU_CORES__",
+        "nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null",
+        "echo __ZZUU_LOAD__",
+        "cat /proc/loadavg 2>/dev/null",
+        "echo __ZZUU_UPTIME__",
+        "cat /proc/uptime 2>/dev/null",
+        "echo __ZZUU_NET__",
+        "cat /proc/net/dev 2>/dev/null",
+        "echo __ZZUU_OS__",
+        "cat /etc/os-release 2>/dev/null",
         "echo __ZZUU_END__",
     ].joined(separator: "; ")
 
@@ -230,6 +331,7 @@ final class ServerStatusService {
         var diskUsed: Double?
         var diskTotal: Double?
         var diskPercent: Double?
+        var diskAvailable: Double?
 
         let sections = splitSections(output)
         if let cpuText = sections["__ZZUU_CPU__"] {
@@ -243,8 +345,13 @@ final class ServerStatusService {
             (memUsed, memTotal) = parseMeminfo(meminfo)
         }
         if let diskText = sections["__ZZUU_DISK__"] {
-            (diskUsed, diskTotal, diskPercent) = parseDF(diskText)
+            (diskUsed, diskTotal, diskPercent, diskAvailable) = parseDF(diskText)
         }
+        let cores = sections["__ZZUU_CORES__"].flatMap { parseCores($0) }
+        let loads = sections["__ZZUU_LOAD__"].map { parseLoad($0) } ?? (nil, nil, nil)
+        let uptime = sections["__ZZUU_UPTIME__"].flatMap { parseUptime($0) }
+        let net = sections["__ZZUU_NET__"].map { parseNetDev($0) } ?? (nil, nil)
+        let os = sections["__ZZUU_OS__"].map { parseOSRelease($0) }
         return ServerStatus(
             cpuPercent: cpu,
             memoryUsedMB: memUsed,
@@ -252,6 +359,18 @@ final class ServerStatusService {
             diskUsedGB: diskUsed,
             diskTotalGB: diskTotal,
             diskPercent: diskPercent,
+            diskAvailableGB: diskAvailable,
+            cpuCoreCount: cores,
+            load1: loads.0,
+            load5: loads.1,
+            load15: loads.2,
+            uptimeSeconds: uptime,
+            netRxBytesTotal: net.0,
+            netTxBytesTotal: net.1,
+            osID: os?.id,
+            osName: os?.name,
+            osVersion: os?.version,
+            osPrettyName: os?.prettyName,
             updatedAt: Date()
         )
     }
@@ -346,7 +465,7 @@ final class ServerStatusService {
 
     /// `df -k /` 的数据行：1K-blocks Used Use%（Use% 带 % 号）。
     /// 返回（已用 GB，总量 GB，使用率）。
-    private nonisolated static func parseDF(_ text: String) -> (Double?, Double?, Double?) {
+    private nonisolated static func parseDF(_ text: String) -> (Double?, Double?, Double?, Double?) {
         for line in text.components(separatedBy: "\n") {
             let fields = line.split(separator: " ", omittingEmptySubsequences: true)
             // Filesystem 1K-blocks Used Available Use% Mounted on
@@ -357,9 +476,79 @@ final class ServerStatusService {
             // 别让 NaN 流进 diskPercentComputed——NaN 比较全为假，告警会
             // 静默不触发也不恢复。
             let percent = Double(fields[4].replacingOccurrences(of: "%", with: "")).flatMap { $0.isFinite ? $0 : nil }
-            return (usedKB / 1024 / 1024, totalKB / 1024 / 1024, percent)
+            let availableKB = Double(fields[3]).flatMap { $0.isFinite ? $0 : nil }
+            return (usedKB / 1024 / 1024, totalKB / 1024 / 1024, percent,
+                    availableKB.map { $0 / 1024 / 1024 })
         }
-        return (nil, nil, nil)
+        return (nil, nil, nil, nil)
+    }
+
+    /// nproc 输出的核数；非正数/读不到为 nil。
+    private nonisolated static func parseCores(_ text: String) -> Int? {
+        for line in text.components(separatedBy: "\n") {
+            if let n = Int(line.trimmingCharacters(in: .whitespaces)), n > 0 { return n }
+        }
+        return nil
+    }
+
+    /// /proc/loadavg 前三列：1/5/15 分钟负载。
+    private nonisolated static func parseLoad(_ text: String) -> (Double?, Double?, Double?) {
+        let fields = text.split(whereSeparator: { $0 == " " || $0 == "\n" })
+        func value(_ i: Int) -> Double? {
+            guard fields.count > i, let v = Double(fields[i]), v.isFinite, v >= 0 else { return nil }
+            return v
+        }
+        return (value(0), value(1), value(2))
+    }
+
+    /// /proc/uptime 第一列：开机秒数。
+    private nonisolated static func parseUptime(_ text: String) -> Double? {
+        let fields = text.split(whereSeparator: { $0 == " " || $0 == "\n" })
+        guard let first = fields.first, let v = Double(first), v.isFinite, v >= 0 else { return nil }
+        return v
+    }
+
+    /// /proc/net/dev：非 lo 接口的收（第 1 列）/发（第 9 列）累计字节合计。
+    /// 一行形如 " eth0: 12345 67 0 0 0 0 0 0 6789 ..."。
+    private nonisolated static func parseNetDev(_ text: String) -> (Double?, Double?) {
+        var rx: Double = 0
+        var tx: Double = 0
+        var found = false
+        for line in text.components(separatedBy: "\n") {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let iface = line[..<colon].trimmingCharacters(in: .whitespaces)
+            guard iface != "lo", !iface.isEmpty else { continue }
+            let fields = line[line.index(after: colon)...]
+                .split(separator: " ", omittingEmptySubsequences: true)
+            guard fields.count >= 9,
+                  let r = Double(fields[0]), r.isFinite,
+                  let t = Double(fields[8]), t.isFinite else { continue }
+            rx += r
+            tx += t
+            found = true
+        }
+        return found ? (rx, tx) : (nil, nil)
+    }
+
+    /// os-release 的 ID / NAME / VERSION_ID / PRETTY_NAME（去引号）。
+    private nonisolated static func parseOSRelease(
+        _ text: String
+    ) -> (id: String?, name: String?, version: String?, prettyName: String?) {
+        var values: [String: String] = [:]
+        for line in text.components(separatedBy: "\n") {
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            let key = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
+            var value = String(line[line.index(after: eq)...])
+                .trimmingCharacters(in: .whitespaces)
+            if value.hasPrefix("\"") && value.hasSuffix("\"") && value.count >= 2 {
+                value = String(value.dropFirst().dropLast())
+            }
+            values[key] = value
+        }
+        return (values["ID"]?.lowercased(),
+                values["NAME"] ?? values["ID"].map { $0.capitalized },
+                values["VERSION_ID"],
+                values["PRETTY_NAME"])
     }
 
     /// 一段文字里的第一个数字（整数或小数），如 " 93.2" → 93.2。

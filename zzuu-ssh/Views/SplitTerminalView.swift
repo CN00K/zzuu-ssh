@@ -129,7 +129,7 @@ struct SplitTopBar: View {
         .foregroundStyle(Color.white.opacity(0.85))
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color(hex: 0x1C1F28))
+        .background(Color(hex: 0x0B0B0D))
     }
 }
 
@@ -345,7 +345,7 @@ struct SFTPMiniPanelView: View {
                 }
             }
         }
-        .background(Color(hex: 0x1C1F28))
+        .background(Color(hex: 0x0B0B0D))
         .task {
             await openAndLoad()
         }

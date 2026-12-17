@@ -42,8 +42,12 @@ struct EnvironmentSnapshot: Codable, Equatable {
     var os: String?
     /// 版本号，如 "22.04"（os-release 的 VERSION_ID）。
     var version: String?
-    /// 发行版 id（小写），如 "ubuntu" / "alpine" / "centos"——选包管理器的依据。
+    /// 发行版 id（小写），如 "ubuntu" / "alpine" / "centos"——选包管理器的依据，
+    /// 也是系统图标按 ID 精确匹配的首选键（alinux/anolis 等）。
     var id: String?
+    /// os-release 的 PRETTY_NAME，如 "Alibaba Cloud Linux 3 (OpenAnolis Edition)"。
+    /// 后加字段：旧 JSON 没有它也能解（见下方自定义解码），缺失时为 nil。
+    var prettyName: String?
     /// CPU 型号（/proc/cpuinfo 的 model name，没有则用 Hardware 行）。
     var cpu: String?
     /// 内存总量 MB（/proc/meminfo 的 MemTotal）。
@@ -60,6 +64,7 @@ struct EnvironmentSnapshot: Codable, Equatable {
         os: String? = nil,
         version: String? = nil,
         id: String? = nil,
+        prettyName: String? = nil,
         cpu: String? = nil,
         memoryMB: Int? = nil,
         diskGB: Double? = nil,
@@ -69,11 +74,54 @@ struct EnvironmentSnapshot: Codable, Equatable {
         self.os = os
         self.version = version
         self.id = id
+        self.prettyName = prettyName
         self.cpu = cpu
         self.memoryMB = memoryMB
         self.diskGB = diskGB
         self.architecture = architecture
         self.installed = installed
+    }
+
+    // 向后兼容解码：所有字段都按可选读，旧 JSON 缺 prettyName（或缺
+    // installed 等非可选字段）也能解，不会整份快照作废。
+    private enum CodingKeys: String, CodingKey {
+        case os, version, id, prettyName, cpu, memoryMB, diskGB, architecture, installed
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        os = try c.decodeIfPresent(String.self, forKey: .os)
+        version = try c.decodeIfPresent(String.self, forKey: .version)
+        id = try c.decodeIfPresent(String.self, forKey: .id)
+        prettyName = try c.decodeIfPresent(String.self, forKey: .prettyName)
+        cpu = try c.decodeIfPresent(String.self, forKey: .cpu)
+        memoryMB = try c.decodeIfPresent(Int.self, forKey: .memoryMB)
+        diskGB = try c.decodeIfPresent(Double.self, forKey: .diskGB)
+        architecture = try c.decodeIfPresent(String.self, forKey: .architecture)
+        installed = try c.decodeIfPresent([String: Bool].self, forKey: .installed) ?? [:]
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(os, forKey: .os)
+        try c.encodeIfPresent(version, forKey: .version)
+        try c.encodeIfPresent(id, forKey: .id)
+        try c.encodeIfPresent(prettyName, forKey: .prettyName)
+        try c.encodeIfPresent(cpu, forKey: .cpu)
+        try c.encodeIfPresent(memoryMB, forKey: .memoryMB)
+        try c.encodeIfPresent(diskGB, forKey: .diskGB)
+        try c.encodeIfPresent(architecture, forKey: .architecture)
+        try c.encode(installed, forKey: .installed)
+    }
+
+    /// 列表/详情副标题用的系统版本串，如 "CentOS 7"、"Alibaba Cloud Linux 3"。
+    /// 优先 os + version（短）；缺了才退回 PRETTY_NAME；都没有为 nil。
+    var distroDisplayText: String? {
+        let parts = [os, version].compactMap { $0?.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        if !parts.isEmpty { return parts.joined(separator: " ") }
+        let pretty = prettyName?.trimmingCharacters(in: .whitespaces)
+        return (pretty?.isEmpty == false) ? pretty : nil
     }
 
     /// 按发行版 id 选包管理器；认不出的返回 nil。
@@ -86,7 +134,8 @@ struct EnvironmentSnapshot: Codable, Equatable {
         case "alpine": return .apk
         case "ubuntu", "debian", "raspbian", "linuxmint", "pop": return .apt
         case "fedora": return .dnf
-        case "centos", "rhel", "rocky", "almalinux", "ol": return .yum
+        case "centos", "rhel", "rocky", "almalinux", "ol",
+             "alinux", "anolis", "tencentos", "tlinux", "amzn": return .yum
         default: return nil
         }
     }
@@ -165,6 +214,7 @@ enum EnvironmentDetector {
             snapshot.os = values["NAME"] ?? values["ID"].map { $0.capitalized }
             snapshot.version = values["VERSION_ID"]
             snapshot.id = values["ID"]?.lowercased()
+            snapshot.prettyName = values["PRETTY_NAME"]
         }
         if let uname = sections["__ZZUU_UNAME__"]?
             .trimmingCharacters(in: .whitespacesAndNewlines),

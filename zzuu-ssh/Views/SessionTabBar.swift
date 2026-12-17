@@ -48,7 +48,7 @@ struct SessionTabBar: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color(hex: 0x1C1F28))
+        .background(Color(hex: 0x0B0B0D))
     }
 
     // MARK: - 单个 tab：标题区点按切换，× 关 tab（两个独立按钮，不嵌套）

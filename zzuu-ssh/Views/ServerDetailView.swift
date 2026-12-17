@@ -70,7 +70,7 @@ struct ServerDetailView: View {
             activityEntries = ActivityLogStore.shared.entries(for: server.id)
             // (第 9 轮 H-02) 只在前台启动轮询（同卡片墙；后台启动时不跑）。
             if scenePhase == .active {
-                statusService.startPolling(server: server)
+                statusService.startPolling(server: server, intervalSeconds: 3)
             }
             // 没检测过才自动跑一次；有缓存就不重复跑，手动点右上角刷新。
             if snapshot == nil {
@@ -80,6 +80,12 @@ struct ServerDetailView: View {
         // v4 状态告警 + 小组件缓存：每次轮询拿到新快照就判断一次阈值
         // （只做比较，不另起轮询），并把快照写进 App Groups 共享缓存供小组件读。
         .onChange(of: statusService.status) { _, newStatus in
+            // 轮询合并出的系统识别写在 server 缓存里，同步回头部快照，
+            // 旧快照缺 id/prettyName 时不用退出重进就能更新图标。
+            if let decoded = EnvironmentSnapshot.decode(json: server.environmentSnapshotJSON),
+               decoded != snapshot {
+                snapshot = decoded
+            }
             if let newStatus {
                 StatusAlertService.shared.evaluate(server: server, status: newStatus)
                 WidgetServerCache.record(WidgetServerSnapshot(
@@ -107,6 +113,13 @@ struct ServerDetailView: View {
         }
         .onDisappear {
             statusService.stopPolling()
+        }
+        // push 到子页再 pop 回来时 .task 不一定重跑，onAppear 补起轮询；
+        // startPolling 有 pollTask 守卫，重复调用无副作用。
+        .onAppear {
+            if scenePhase == .active {
+                statusService.startPolling(server: server, intervalSeconds: 3)
+            }
         }
         .onChange(of: scenePhase) { _, phase in handleScenePhase(phase) }
         .onChange(of: styleSelection) { _, newStyle in handleStyleSelection(newStyle) }
@@ -148,7 +161,7 @@ struct ServerDetailView: View {
         if phase == .background {
             statusService.stopPolling()
         } else if phase == .active {
-            statusService.startPolling(server: server)
+            statusService.startPolling(server: server, intervalSeconds: 3)
         }
     }
 
@@ -162,19 +175,22 @@ struct ServerDetailView: View {
 
     private var headerCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                DistroBadgeView(os: snapshot?.os)
+            HStack(spacing: 12) {
+                DistroIconView(snapshot: snapshot, size: 48)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(server.displayTitle)
+                        .font(.title3.bold())
+                        .lineLimit(1)
+                    Text(headerSubtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
                 Spacer()
                 if let flag = server.flagEmoji {
                     Text(flag).font(.title3)
                 }
             }
-            Text(server.displayTitle)
-                .font(.title3.bold())
-                .lineLimit(1)
-            Text(server.displayAddress)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
             if let location = server.location, !location.isEmpty {
                 Text(location)
                     .font(.caption)
@@ -202,6 +218,18 @@ struct ServerDetailView: View {
         .mistGlassCard()
     }
 
+    /// 头部副标题：地址 · 系统版本 · 在线时长（缺哪项跳哪项）。
+    private var headerSubtitle: String {
+        var parts = [server.displayAddress]
+        if let distro = snapshot?.distroDisplayText { parts.append(distro) }
+        if let uptime = statusService.status?.uptimeSeconds {
+            let days = Int(uptime) / 86400
+            let hours = (Int(uptime) % 86400) / 3600
+            parts.append(days > 0 ? "在线 \(days) 天 \(hours) 小时" : "在线 \(hours) 小时")
+        }
+        return parts.joined(separator: " · ")
+    }
+
     // MARK: - 状态一览
 
     private var statusCard: some View {
@@ -210,10 +238,11 @@ struct ServerDetailView: View {
                 .font(.headline)
             ServerStatusView(
                 status: statusService.status,
+                history: statusService.history,
                 isLoading: statusService.isLoading,
                 errorMessage: statusService.errorMessage
             )
-            Text("每 10 秒刷新一次，失败或低电量时自动放慢；离开本页自动停止。")
+            Text("每 3 秒刷新一次，失败或低电量时自动放慢；离开本页自动停止。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -260,7 +289,7 @@ struct ServerDetailView: View {
 
     private func environmentRows(snapshot: EnvironmentSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            environmentRow(label: "系统", value: [snapshot.os, snapshot.version].compactMap { $0 }.joined(separator: " "))
+            environmentRow(label: "系统", value: snapshot.distroDisplayText)
             environmentRow(label: "CPU", value: snapshot.cpu)
             environmentRow(label: "内存", value: snapshot.memoryMB.map { "\($0) MB" })
             environmentRow(label: "磁盘", value: snapshot.diskGB.map { String(format: "%.1f GB", $0) })

@@ -94,12 +94,12 @@ struct TerminalRecordingPlayerView: View {
                         ScrollView {
                             Text(displayedText)
                                 .font(.system(size: 13, design: .monospaced))
-                                .foregroundStyle(Color.white)
+                                .foregroundStyle(Color.mistOnAccent)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(12)
                                 .id("end")
                         }
-                        .background(Color(hex: 0x1C1F28))
+                        .background(Color(hex: 0x0B0B0D))
                         .onChange(of: displayedText) {
                             // 跟随最新输出：每次追加都滚到底。
                             proxy.scrollTo("end", anchor: .bottom)
@@ -158,7 +158,7 @@ struct TerminalRecordingPlayerView: View {
                         .font(.title3)
                         .frame(width: 44, height: 44)
                         .background(Color.mistAccent, in: Circle())
-                        .foregroundStyle(Color.white)
+                        .foregroundStyle(Color.mistOnAccent)
                 }
                 // (第 16 轮 N01) 播放/暂停是主控按钮，label 按 isPlaying 动态给，
                 // 不要写死——写死会与 R5 U-06“全屏那处按状态给”的同款口径冲突。

@@ -45,7 +45,7 @@ struct SettingsView: View {
                 Picker("光标颜色", selection: $settings.cursorColorHex) {
                     Text("跟随前景").tag("")
                     Text("白").tag("#FFFFFF")
-                    Text("雾蓝").tag("#97B1F0")
+                    Text("银白").tag("#E9E9EE")
                     Text("绿").tag("#4ADE80")
                     Text("琥珀").tag("#FBBF24")
                 }

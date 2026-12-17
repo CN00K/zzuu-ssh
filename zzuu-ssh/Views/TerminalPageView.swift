@@ -348,7 +348,7 @@ struct TerminalPageView: View {
             } label: {
                 Image(systemName: "plus")
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(Color.mistOnAccent)
                     // 第 5 轮 U-24：固定 48 圆在大字号下图标会溢出，改最小尺寸，
                     // 圆跟着图标长大。
                     .frame(minWidth: 48, minHeight: 48)
@@ -562,7 +562,7 @@ struct TerminalPageView: View {
                         .foregroundColor(.white)
                         .lineLimit(1)
                     // U10：测试环境顶栏用蓝色点标识（第 5 轮 U-21：
-                    // 裸 Color.blue 改雾蓝 token，与主题统一）。
+                    // 裸 Color.blue 改主题 token，与主题统一）。
                     if server?.styleName == "testing" {
                         Circle()
                             .fill(Color.mistAccent)
@@ -651,7 +651,7 @@ struct TerminalPageView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        // 第 5 轮审计 U-01：铬固定深底（与 tab 条的 0x1C1F28 一致），不跟终端
+        // 第 5 轮审计 U-01：铬固定深底（与 tab 条的 0x0B0B0D 一致），不跟终端
         // 主题走——浅色主题（mist-light 白底 / “演示”预设）下白字仍可读。
         .background(Color.terminalBackground)
     }

@@ -939,34 +939,51 @@ struct ServerRowView: View {
     let onConnect: () -> Void
     let onOpenSFTP: () -> Void
 
+    /// 环境快照缓存（系统图标/版本用）；没检测过为 nil，行上显示通用图标。
+    private var snapshot: EnvironmentSnapshot? {
+        EnvironmentSnapshot.decode(json: server.environmentSnapshotJSON)
+    }
+
     private static let relativeFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .short
         return formatter
     }()
 
+    /// 副标题：地址 · 系统版本（没检测过只显示地址）。
+    private var addressSubtitle: String {
+        if let distro = snapshot?.distroDisplayText {
+            return "\(server.displayAddress) · \(distro)"
+        }
+        return server.displayAddress
+    }
+
     var body: some View {
         HStack(spacing: 10) {
-            // 状态点：绿 = 上次连通；灰 = 未知 / 从未连过。
-            // 连通失败后 ServerListView 调 markUnreachable，点会跟着变灰。
-            Circle()
-                .fill(server.lastKnownReachable ? Color.mistSuccess : Color.gray)
-                .frame(width: 8, height: 8)
-                .accessibilityLabel(server.lastKnownReachable ? "上次连通" : "未知")
-
-            // 颜色标签点（无标签时不占位）。
-            if ServerColorTag.from(server.colorTag) != .none {
-                Circle()
-                    .fill(Color.colorTag(ServerColorTag.from(server.colorTag)))
-                    .frame(width: 8, height: 8)
-                    .accessibilityLabel("颜色标签：\(ServerColorTag.from(server.colorTag).label)")
-            }
+            // 系统图标徽章（42pt）：没检测过显示通用服务器图标，不空白；
+            // 状态点做右下角标（绿=上次连通，灰=未知），不再贴卡片边缘被切。
+            DistroIconView(snapshot: snapshot, size: 42)
+                .overlay(alignment: .bottomTrailing) {
+                    Circle()
+                        .fill(server.lastKnownReachable ? Color.mistSuccess : Color.gray)
+                        .frame(width: 10, height: 10)
+                        .overlay(Circle().stroke(Color.primary.opacity(0.15), lineWidth: 0.5))
+                        .offset(x: 2, y: 2)
+                        .accessibilityLabel(server.lastKnownReachable ? "上次连通" : "未知")
+                }
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Text(server.displayTitle)
                         .font(.headline)
                         .lineLimit(1)
+                    // 颜色标签点（无标签时不占位）。
+                    if ServerColorTag.from(server.colorTag) != .none {
+                        Circle()
+                            .fill(Color.colorTag(ServerColorTag.from(server.colorTag)))
+                            .frame(width: 8, height: 8)
+                            .accessibilityLabel("颜色标签：\(ServerColorTag.from(server.colorTag).label)")
+                    }
                     // 收藏星：点一下切换收藏；收藏的默认排在组内最上面。
                     Button {
                         store.toggleFavorite(server)
@@ -978,20 +995,15 @@ struct ServerRowView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(server.isFavorite ? "取消收藏" : "收藏")
                 }
-                Text(server.displayAddress)
+                Text(addressSubtitle)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                // 归属地行：国旗 + 国家 地区 城市（缺的跳过）；无归属地不显示、不占位。
+                // 归属地行：国家 地区 城市（国旗在行右侧）；无归属地不显示。
                 if let location = server.location, !location.isEmpty {
-                    Text("\(server.flagEmoji.map { $0 + " " } ?? "")\(location)")
+                    Text(location)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else if let flag = server.flagEmoji {
-                    // 有国家码、没归属地文字时只显示国旗（极少见，兜底）。
-                    Text(flag)
-                        .font(.caption)
                         .lineLimit(1)
                 }
                 if let lastConnectedAt = server.lastConnectedAt {
@@ -1008,6 +1020,11 @@ struct ServerRowView: View {
                 ProgressView()
                     // 第 5 轮 U-26：行内转圈补 label（旁边没有文字说明）。
                     .accessibilityLabel("正在连接")
+            }
+
+            if let flag = server.flagEmoji {
+                Text(flag)
+                    .accessibilityLabel("服务器归属地")
             }
 
             Button(action: onOpenSFTP) {

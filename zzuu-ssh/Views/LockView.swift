@@ -1,4 +1,4 @@
-//  zzuu-ssh — 锁屏页（v2 安全部分）：无参，雾蓝玻璃风格
+//  zzuu-ssh — 锁屏页（v2 安全部分）：无参，黑玻璃银白风格
 //
 // 接线约定：会话工人在 `BiometricLock.shared.isEnabled && !isUnlocked` 时
 // 把 LockView() 盖在 App 入口上；解锁成功后 isUnlocked 翻 true，入口撤掉本页。

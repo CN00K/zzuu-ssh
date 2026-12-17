@@ -106,7 +106,7 @@ struct TerminalContainerView: View {
                     .padding(.horizontal, 10)
                     .accessibilityLabel("镜像输入设置")
                 }
-                .background(Color(hex: 0x1C1F28))
+                .background(Color(hex: 0x0B0B0D))
             }
             GeometryReader { geometry in
                 ZStack {
@@ -175,7 +175,7 @@ struct TerminalContainerView: View {
                 }
             }
         }
-        .background(Color(hex: 0x1C1F28))
+        .background(Color(hex: 0x0B0B0D))
         .toolbar(settings.isTerminalFullscreen ? .hidden : .visible, for: .tabBar)
         .alert("重新连接失败", isPresented: Binding(
             get: { reconnectError != nil },
@@ -408,7 +408,7 @@ struct TerminalContainerView: View {
         }
         .frame(width: width, height: height)
         .offset(x: offsetX, y: offsetY)
-        .background(Color(hex: 0x1C1F28))
+        .background(Color(hex: 0x0B0B0D))
     }
 
     // MARK: - 已断开占位页（恢复出来的 tab、重连失败的 tab）
@@ -438,7 +438,7 @@ struct TerminalContainerView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(hex: 0x1C1F28))
+        .background(Color(hex: 0x0B0B0D))
     }
 
     private func reconnect(session: TerminalSessionStore.TerminalSession) {
@@ -479,7 +479,7 @@ struct TerminalContainerView: View {
             .tint(.mistAccent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(hex: 0x1C1F28))
+        .background(Color(hex: 0x0B0B0D))
     }
 
     // MARK: - 页 id：tab id + 数据源身份；数据源换了页才重建
