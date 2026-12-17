@@ -1,6 +1,7 @@
 //  zzuu-ssh — 服务器列表（分组管理 + 连接入口）
 
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// 服务器列表页：NavigationStack 包分组列表。
@@ -63,6 +64,13 @@ struct ServerListView: View {
     /// 告诉用户之前加的服务器为什么没了；内存库时每次出现都弹。
     @State private var showStoreHealthAlert = false
 
+    // 与预览图对齐的快捷入口：密钥页、片段选择器（片段点选复制命令，
+    // 列表页没有终端可发，复制后回终端粘贴；终端内片段仍是直接发送）。
+    @State private var showKeys = false
+    @State private var showSnippetPicker = false
+    @State private var snippetStore = SnippetStore()
+    @State private var copiedSnippetName: String?
+
     // 分组管理
     @State private var managingGroupName: String?
     @State private var showGroupManage = false
@@ -72,6 +80,22 @@ struct ServerListView: View {
     /// 搜索为空时等于全部分组；搜不到时返回空数组，列表显示“没有匹配”。
     private var groupedList: [ServerGroup] {
         store.visibleGroups(searchText: searchText, sort: sortOption)
+    }
+
+    /// 标题副标题 / 「我的服务器」胶囊用的在线数（上次连通口径，与行状态点一致）。
+    private var onlineCount: Int {
+        store.servers.filter(\.lastKnownReachable).count
+    }
+
+    /// 仪表盘显示哪台：最近连接的一台优先，没连过任何一台时用
+    /// 收藏优先排序的第一台。只轮询这一台（见 DashboardSectionView）。
+    private var dashboardServer: Server? {
+        let recent = store.servers
+            .filter { $0.lastConnectedAt != nil }
+            .max { ($0.lastConnectedAt ?? .distantPast) < ($1.lastConnectedAt ?? .distantPast) }
+        if let recent { return recent }
+        return store.visibleGroups(searchText: "", sort: .favoriteFirst)
+            .first?.servers.first
     }
 
     var body: some View {
@@ -134,84 +158,196 @@ struct ServerListView: View {
     /// (第 21 轮) 从 body 抽出：顶部横条区，body 根部类型推断超时。
     /// (第 22 轮) 多语句体需显式 @ViewBuilder：自定义 some View 属性不像
     /// body 那样隐式带 @ViewBuilder，4 条顶层语句推不出返回类型。
+    /// 与预览图对齐的页头：大标题 + 在线副标题 + 圆形添加按钮，
+    /// 「快速连接」小节（5 个圆形快捷入口 + 紧凑快连输入行），
+    /// 整行宽搜索栏，「我的服务器」小节头。列表模式下整块是 List
+    /// 的第一行随列表滚动，卡片墙模式下在 ScrollView 顶部。
     @ViewBuilder
     private var headerSection: some View {
-        QuickConnectBar(onConnect: quickConnect)
-        // 快连成功后留的“是否保存”卡片：终端是滑出来的容器、列表不会
-        // disappear，所以不用 alert / onAppear 赌时机——卡片一直钉在
-        // 列表顶部，用户回到列表就看到，点了保存 / 忽略才消失。
-        if let pending = store.pendingQuickConnectSave {
-            quickConnectSaveCard(server: pending)
-        }
-        // (第 7 轮 L-02) 通知未授权时的告警以前只有设置页能看到；
-        // 列表页顶部也展示一次（同款横条，点了“我知道了”清掉）。
-        if let inAppAlert = alerts.latestInAppAlert {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(Color.mistWarning)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(inAppAlert.summary)
-                        .font(.subheadline)
-                    Text("通知未授权，这条只在 App 内提示，未推送到系统通知。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("知道了") {
-                    alerts.dismissInAppAlert()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+        VStack(alignment: .leading, spacing: 14) {
+            titleRow
+            quickConnectSection
+            // 快连成功后留的“是否保存”卡片：终端是滑出来的容器、列表不会
+            // disappear，所以不用 alert / onAppear 赌时机——卡片一直钉在
+            // 列表顶部，用户回到列表就看到，点了保存 / 忽略才消失。
+            if let pending = store.pendingQuickConnectSave {
+                quickConnectSaveCard(server: pending)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            // (第 7 轮 L-02) 通知未授权时的告警以前只有设置页能看到；
+            // 列表页顶部也展示一次（同款横条，点了“知道了”清掉）。
+            if let inAppAlert = alerts.latestInAppAlert {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color.mistWarning)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(inAppAlert.summary)
+                            .font(.subheadline)
+                        Text("通知未授权，这条只在 App 内提示，未推送到系统通知。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("知道了") {
+                        alerts.dismissInAppAlert()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            searchSortBar
+            myServersHeader
         }
-        searchSortBar
     }
 
-    /// (第 21 轮) 从 body 抽出：VStack + 基础修饰器，body 根部类型推断超时。
+    /// 预览图标题行：「服务器」大标题 + 「N 台在线 · SSH」副标题，
+    /// 右上角圆形 + 按钮（原工具栏添加按钮挪到这里）。
+    private var titleRow: some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("服务器")
+                    .font(.largeTitle.bold())
+                Text("\(onlineCount) 台在线 · SSH")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button { showAdd = true } label: {
+                Image(systemName: "plus")
+                    .font(.title3.weight(.medium))
+                    .foregroundStyle(Color.mistPrimaryText)
+                    .frame(width: 44, height: 44)
+                    .background(Color.cardBackground, in: Circle())
+                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.20), lineWidth: 0.5))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("添加服务器")
+        }
+    }
+
+    /// 预览图「快速连接」小节：标题行（右侧「全部」菜单收纳原工具栏的
+    /// 卡片墙切换 / 设置 / 导入导出）+ 一张卡：5 个圆形快捷入口，
+    /// 下半部是紧凑快连输入行（QuickConnectBar）。
+    private var quickConnectSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("快速连接")
+                    .font(.headline)
+                Spacer()
+                Menu {
+                    moreMenuItems
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("全部")
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                }
+                .accessibilityLabel("全部功能")
+            }
+            VStack(spacing: 12) {
+                HStack(alignment: .top, spacing: 0) {
+                    Button { showAdd = true } label: {
+                        QuickEntryLabel(title: "新建连接 +", systemImage: "terminal", highlighted: true)
+                    }
+                    .buttonStyle(.plain)
+                    // 最近连接：切排序为最近连接（不直接连，避免误触就建连；
+                    // 排完最近一台就在列表最上面，点行即连）。
+                    Button { sortOption = .recent } label: {
+                        QuickEntryLabel(title: "最近连接", systemImage: "clock.arrow.circlepath")
+                    }
+                    .buttonStyle(.plain)
+                    // 密钥：按钮 + navigationDestination，不用 NavigationLink，
+                    // 免得 List 行里自动挂一个 disclosure chevron 破坏版式。
+                    Button { showKeys = true } label: {
+                        QuickEntryLabel(title: "密钥", systemImage: "key")
+                    }
+                    .buttonStyle(.plain)
+                    Button { showSnippetPicker = true } label: {
+                        QuickEntryLabel(title: "片段", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                    .buttonStyle(.plain)
+                    Menu {
+                        moreMenuItems
+                    } label: {
+                        QuickEntryLabel(title: "更多", systemImage: "ellipsis")
+                    }
+                    .accessibilityLabel("更多功能")
+                }
+                Divider()
+                    .overlay(Color.primary.opacity(0.10))
+                QuickConnectBar(onConnect: quickConnect)
+            }
+            .padding(14)
+            .mistGlassCard()
+        }
+    }
+
+    /// 原工具栏四图标的功能收纳处（「全部」与「更多」共用）：
+    /// 卡片墙切换、设置、导入导出四项，一个不丢。
+    @ViewBuilder
+    private var moreMenuItems: some View {
+        Button(isCardView ? "切换到列表视图" : "切换到卡片视图") {
+            isCardView.toggle()
+        }
+        NavigationLink(destination: SettingsView()) {
+            Text("设置")
+        }
+        Divider()
+        Button("导出备份（JSON）") { showExportNotice = true }
+        Button("导出加密备份") { showEncryptedPasswordPrompt = true }
+        Button("导入备份") { showImporter = true }
+        Button("从 SSH 配置导入") { showSSHConfigImport = true }
+    }
+
+    /// 预览图「我的服务器」小节头 + 右侧「● N 在线」胶囊。
+    private var myServersHeader: some View {
+        HStack {
+            Text("我的服务器")
+                .font(.headline)
+            Spacer()
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(onlineCount > 0 ? Color.mistSuccess : Color.gray)
+                    .frame(width: 7, height: 7)
+                Text("\(onlineCount) 在线")
+                    .font(.caption)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.cardBackground, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
+        }
+    }
+
+    /// 与预览图对齐：隐藏系统导航栏，标题/添加/全部功能都在页头里
+    /// （原工具栏四图标功能收进「全部 / 更多」菜单，一个不丢）；
+    /// 列表模式单 List 滚动（页头是第一行），卡片墙模式 ScrollView。
     private var contentStyled: some View {
-        VStack(spacing: 0) {
-            headerSection
-            listSection
+        Group {
+            if isCardView {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        headerSection
+                        if store.servers.isEmpty {
+                            emptyState
+                        } else if groupedList.isEmpty {
+                            noSearchResults
+                        } else {
+                            cardWall
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
+                }
+            } else {
+                listSection
+            }
         }
         .mistBackground()
-        .navigationTitle("服务器")
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                // v3 U8：列表 / 卡片墙切换（默认列表）。
-                Button { isCardView.toggle() } label: {
-                    Image(systemName: isCardView ? "list.bullet" : "rectangle.grid.2x2")
-                }
-                .accessibilityLabel(isCardView ? "切换到列表视图" : "切换到卡片视图")
-            }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button { showAdd = true } label: {
-                    Image(systemName: "plus")
-                }
-                // (第 16 轮 N01) 纯图标按钮补 label，否则 VoiceOver 只能读出
-                // SF Symbol 的系统名（“plus / ellipsis circle”），中文用户
-                // 猜不出动作；以下同款三处与分组行一并补。
-                .accessibilityLabel("添加服务器")
-            }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Menu {
-                    Button("导出备份（JSON）") { showExportNotice = true }
-                    Button("导出加密备份") { showEncryptedPasswordPrompt = true }
-                    Button("导入备份") { showImporter = true }
-                    Button("从 SSH 配置导入") { showSSHConfigImport = true }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-                .accessibilityLabel("导入与导出")
-            }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                NavigationLink(destination: SettingsView()) {
-                    Image(systemName: "gearshape")
-                }
-                .accessibilityLabel("设置")
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         // 终端容器不在导航里推：它在 ContentView 里常驻挂载、滑出来显示。
         // 导航 push 的话返回列表时会卸载容器，TerminalPageView 的 onDisappear
         // 会关掉全部会话的数据源——所以这里不留 navigationDestination(showTerminal)。
@@ -230,6 +366,10 @@ struct ServerListView: View {
         // v3：详情页入口（行左滑“详情”/长按菜单“服务器详情”进）。
         .navigationDestination(item: $detailServer) { server in
             ServerDetailView(server: server)
+        }
+        // 快捷入口「密钥」（按钮触发，免 List 行 disclosure chevron）。
+        .navigationDestination(isPresented: $showKeys) {
+            KeyManagementView()
         }
         // v4 F13：小组件深链——点进来打开对应服务器的详情页；
         // App 冷启动时深链可能比视图先到，onAppear 再消费一次。
@@ -271,6 +411,19 @@ struct ServerListView: View {
         contentLinked
         .sheet(isPresented: $showAdd) {
             AddServerView(server: nil)
+        }
+        // 快捷入口「片段」：列表页没有终端可发送，点选复制命令，
+        // 回终端粘贴执行（终端内的片段选择器仍是直接发送，不受影响）。
+        .sheet(isPresented: $showSnippetPicker) {
+            SnippetPickerView(
+                store: snippetStore,
+                onSelect: { snippet in
+                    UIPasteboard.general.string = snippet.command
+                    showSnippetPicker = false
+                    copiedSnippetName = snippet.name
+                },
+                onClose: { showSnippetPicker = false }
+            )
         }
         // v4：从 SSH 配置导入（文件选择或粘贴文本，见 SSHConfigImportView）。
         .sheet(isPresented: $showSSHConfigImport) {
@@ -362,6 +515,11 @@ struct ServerListView: View {
         } message: {
             Text("导出包含全部服务器、分组、颜色标签和收藏。不含密码和私钥，恢复后需要重新输入。")
         }
+        .alert("已复制片段", isPresented: copiedSnippetAlertBinding) {
+            Button("好", role: .cancel) { copiedSnippetName = nil }
+        } message: {
+            Text("“\(copiedSnippetName ?? "")”的命令已复制，进终端粘贴即可执行。")
+        }
         // 数据库健康警告：磁盘库打不开已重建 / 被迫退到内存库。
         // 内存库那支不清除标记（条件还在，每次进列表都该再提示）。
         .alert("服务器数据库", isPresented: $showStoreHealthAlert) {
@@ -378,99 +536,130 @@ struct ServerListView: View {
     }
 
     /// (第 20 轮) 从 body 抽出：列表/空态区，body 根部类型推断超时。
+    /// 列表模式：单 List 滚动——页头第一行、分组行、服务器卡行、
+    /// 仪表盘行依次排下，与预览图一页到底的版式一致（以前页头固定在
+    /// List 外、一台服务器下方大片空白）。左滑/长按/分组折叠照旧，
+    /// 左滑按钮逐个显式 tint（深色银白全局 tint 会让左滑白底白字）。
     private var listSection: some View {
-        Group {
+        List {
+            headerSection
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 6, trailing: 16))
+
             if store.servers.isEmpty {
                 emptyState
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 40, leading: 16, bottom: 16, trailing: 16))
             } else if groupedList.isEmpty {
                 noSearchResults
-            } else if isCardView {
-                // v3 U8：卡片墙（默认列表；切到卡片才显示，见 cardWall）。
-                cardWall
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 40, leading: 16, bottom: 16, trailing: 16))
             } else {
-                // 标准 SwiftUI List：行按需渲染，不一次性全量构建。
-                // 120Hz：不写任何自定义刷新/定时器，滚动走系统默认行为。
-                List {
-                    ForEach(groupedList) { group in
-                        Section(header: groupHeader(
-                            group: group.key,
-                            count: group.servers.count,
-                            onlineCount: group.servers.filter(\.lastKnownReachable).count
-                        )) {
-                            if !collapsedGroups.contains(group.key) {
-                                ForEach(group.servers) { server in
-                                    ServerRowView(
-                                        server: server,
-                                        isConnecting: connectingServerIDs.contains(server.id),
-                                        onConnect: { connect(to: server) },
-                                        onOpenSFTP: {
-                                            sftpServer = server
-                                            showSFTP = true
-                                        }
-                                    )
-                                    .listRowBackground(Color.clear)
-                                    .listRowSeparator(.hidden)
-                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                        Button("删除", role: .destructive) {
-                                            pendingDeleteServer = server
-                                        }
-                                        Button("详情") {
-                                            detailServer = server
-                                        }
-                                        Button("编辑") {
-                                            editingServer = server
-                                        }
-                                        Button("复制") {
-                                            duplicate(server)
-                                        }
-                                        Button("文件") {
-                                            sftpServer = server
-                                            showSFTP = true
-                                        }
-                                    }
-                                    .contextMenu {
-                                        Button("服务器详情") { detailServer = server }
-                                        Button("编辑") { editingServer = server }
-                                        Button(server.isFavorite ? "取消收藏" : "收藏") {
-                                            store.toggleFavorite(server)
-                                        }
-                                        Button("复制") { duplicate(server) }
-                                        Button("连接") { connect(to: server) }
-                                        Button("删除", role: .destructive) {
-                                            pendingDeleteServer = server
-                                        }
-                                    }
+                ForEach(groupedList) { group in
+                    groupHeader(
+                        group: group.key,
+                        count: group.servers.count,
+                        onlineCount: group.servers.filter(\.lastKnownReachable).count
+                    )
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 2, trailing: 16))
+
+                    if !collapsedGroups.contains(group.key) {
+                        ForEach(group.servers) { server in
+                            ServerRowView(
+                                server: server,
+                                isConnecting: connectingServerIDs.contains(server.id),
+                                onConnect: { connect(to: server) },
+                                onOpenSFTP: {
+                                    sftpServer = server
+                                    showSFTP = true
+                                }
+                            )
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                // 深色模式全局 tint 是银白，左滑默认拿 tint 当底、
+                                // 白字当前景会全白看不见：逐个显式配色，
+                                // 删除红底、其余深灰底（mistSwipeBackground）。
+                                Button("删除", role: .destructive) {
+                                    pendingDeleteServer = server
+                                }
+                                .tint(Color.mistDestructiveBackground)
+                                Button("详情") {
+                                    detailServer = server
+                                }
+                                .tint(Color.mistSwipeBackground)
+                                Button("编辑") {
+                                    editingServer = server
+                                }
+                                .tint(Color.mistSwipeBackground)
+                                Button("复制") {
+                                    duplicate(server)
+                                }
+                                .tint(Color.mistSwipeBackground)
+                                Button("文件") {
+                                    sftpServer = server
+                                    showSFTP = true
+                                }
+                                .tint(Color.mistSwipeBackground)
+                            }
+                            .contextMenu {
+                                Button("服务器详情") { detailServer = server }
+                                Button("编辑") { editingServer = server }
+                                Button(server.isFavorite ? "取消收藏" : "收藏") {
+                                    store.toggleFavorite(server)
+                                }
+                                Button("复制") { duplicate(server) }
+                                Button("连接") { connect(to: server) }
+                                Button("删除", role: .destructive) {
+                                    pendingDeleteServer = server
                                 }
                             }
                         }
                     }
                 }
-                .listStyle(.insetGrouped)
-                .scrollContentBackground(.hidden)
+
+                // 预览图服务器卡下方的状态仪表盘：只轮询一台
+                // （dashboardServer），搜索时隐藏免得与结果混在一起。
+                if searchText.isEmpty, let dashboard = dashboardServer {
+                    DashboardSectionView(server: dashboard)
+                        .id(dashboard.id)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 24, trailing: 16))
+                }
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 
-    // MARK: - v2：搜索 + 排序栏
+    // MARK: - 搜索栏（整行宽 + 右侧内嵌排序筛选，预览图样式）
 
     private var searchSortBar: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField("搜索名字 / 主机 / 分组", text: $searchText)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                if !searchText.isEmpty {
-                    Button { searchText = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            // 占位文案照实写实际能搜的字段（名字/主机/分组），
+            // 预览图写的是“服务器、IP 或标签”，标签并不参与搜索，不冒充。
+            TextField("搜索名字 / 主机 / 分组", text: $searchText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !searchText.isEmpty {
+                Button { searchText = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
             }
-            .padding(8)
-            .mistGlassCard()
+            // 排序收进搜索栏右侧的筛选图标（原“收藏优先”胶囊位置），
+            // 功能不变，当前排序在无障碍标签和菜单勾选里可见。
             Menu {
                 Picker("排序", selection: $sortOption) {
                     ForEach(ServerSortOption.allCases, id: \.self) { option in
@@ -478,36 +667,32 @@ struct ServerListView: View {
                     }
                 }
             } label: {
-                Label(sortOption.label, systemImage: "arrow.up.arrow.down")
-                    .font(.subheadline)
-                    .padding(8)
-                    .mistGlassCard()
+                Image(systemName: "slider.horizontal.3")
+                    .foregroundStyle(Color.mistPrimaryText)
             }
+            .accessibilityLabel("排序：\(sortOption.label)")
         }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .mistGlassCard()
     }
 
     // MARK: - v3 U8：卡片墙（默认列表，切到卡片才显示）
 
-    /// 卡片墙：每台一张 ServerCardView（实时 CPU/内存/磁盘 + 系统 logo +
-    /// 国家旗，见 Views/ServerStatusView.swift）；点卡片进详情页，
-    /// 点“连接”走同款 connect(to:)。卡片只在切到卡片墙时才轮询状态。
+    /// 卡片墙网格（外层 ScrollView 与页头在 contentStyled 里）：
+    /// 每台一张 ServerCardView，点卡片进详情、点“连接”走 connect(to:)。
     private var cardWall: some View {
-        ScrollView {
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 160), spacing: 12)],
-                spacing: 12
-            ) {
-                ForEach(groupedList.flatMap(\.servers)) { server in
-                    ServerCardView(
-                        server: server,
-                        onConnect: { connect(to: server) },
-                        onOpenDetail: { detailServer = server }
-                    )
-                }
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 160), spacing: 12)],
+            spacing: 12
+        ) {
+            ForEach(groupedList.flatMap(\.servers)) { server in
+                ServerCardView(
+                    server: server,
+                    onConnect: { connect(to: server) },
+                    onOpenDetail: { detailServer = server }
+                )
             }
-            .padding()
         }
     }
 
@@ -528,6 +713,7 @@ struct ServerListView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.mistAccent)
+            .foregroundStyle(Color.mistOnAccent)
             Button("忽略") {
                 KeychainStore.shared.deleteSecrets(for: server.id)
                 store.pendingQuickConnectSave = nil
@@ -537,8 +723,6 @@ struct ServerListView: View {
         }
         .padding(10)
         .mistGlassCard()
-        .padding(.horizontal)
-        .padding(.top, 8)
     }
 
     // MARK: - v2：快连 / 复制
@@ -705,6 +889,8 @@ struct ServerListView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(collapsedGroups.contains(group) ? "展开分组" : "折叠分组")
             Text(group.isEmpty ? "未分组" : group)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             Text("\(count) 台 · 在线 \(onlineCount)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -736,8 +922,10 @@ struct ServerListView: View {
             Button("添加服务器") { showAdd = true }
                 .buttonStyle(.borderedProminent)
                 .tint(.mistAccent)
+                .foregroundStyle(Color.mistOnAccent)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 40)
     }
 
     /// 搜索有词但没命中任何服务器时显示。
@@ -752,7 +940,8 @@ struct ServerListView: View {
             Button("清除搜索") { searchText = "" }
                 .buttonStyle(.bordered)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 40)
     }
 
     // MARK: - 连接
@@ -832,6 +1021,10 @@ struct ServerListView: View {
 
     private var backupAlertBinding: Binding<Bool> {
         Binding(get: { backupMessage != nil }, set: { if !$0 { backupMessage = nil } })
+    }
+
+    private var copiedSnippetAlertBinding: Binding<Bool> {
+        Binding(get: { copiedSnippetName != nil }, set: { if !$0 { copiedSnippetName = nil } })
     }
 
     private var duplicatedAlertBinding: Binding<Bool> {
@@ -950,33 +1143,54 @@ struct ServerRowView: View {
         return formatter
     }()
 
-    /// 副标题：地址 · 系统版本（没检测过只显示地址）。
-    private var addressSubtitle: String {
+    /// 状态行：在线点后接系统版本 · 归属地 · 上次连接（预览图
+    /// “在线 · 系统 · 时长”一行；没有延迟/在线时长数据，不编造）。
+    private var statusLineText: String {
+        var parts: [String] = [server.lastKnownReachable ? "在线" : "状态未知"]
         if let distro = snapshot?.distroDisplayText {
-            return "\(server.displayAddress) · \(distro)"
+            parts.append(distro)
         }
-        return server.displayAddress
+        if let flag = server.flagEmoji, let location = server.location, !location.isEmpty {
+            parts.append("\(flag) \(location)")
+        } else if let location = server.location, !location.isEmpty {
+            parts.append(location)
+        }
+        if let lastConnectedAt = server.lastConnectedAt {
+            parts.append("上次连接 \(Self.relativeFormatter.localizedString(for: lastConnectedAt, relativeTo: Date()))")
+        }
+        return parts.joined(separator: " · ")
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            // 系统图标徽章（42pt）：没检测过显示通用服务器图标，不空白；
-            // 状态点做右下角标（绿=上次连通，灰=未知），不再贴卡片边缘被切。
-            DistroIconView(snapshot: snapshot, size: 42)
+        HStack(spacing: 14) {
+            // 预览图左侧大圆形系统徽章（56pt）+ 银白描边环；
+            // 状态点做右下角标，不贴卡片边缘。
+            DistroIconView(snapshot: snapshot, size: 56)
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 0.5))
                 .overlay(alignment: .bottomTrailing) {
                     Circle()
                         .fill(server.lastKnownReachable ? Color.mistSuccess : Color.gray)
-                        .frame(width: 10, height: 10)
+                        .frame(width: 11, height: 11)
                         .overlay(Circle().stroke(Color.primary.opacity(0.15), lineWidth: 0.5))
                         .offset(x: 2, y: 2)
                         .accessibilityLabel(server.lastKnownReachable ? "上次连通" : "未知")
                 }
 
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
                     Text(server.displayTitle)
-                        .font(.headline)
+                        .font(.title3.weight(.semibold))
                         .lineLimit(1)
+                    // 分组标签胶囊（预览图名称旁的“生产”；未分组不显示）。
+                    if !server.group.isEmpty {
+                        Text(server.group)
+                            .font(.caption2)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.5))
+                            .lineLimit(1)
+                    }
                     // 颜色标签点（无标签时不占位）。
                     if ServerColorTag.from(server.colorTag) != .none {
                         Circle()
@@ -995,23 +1209,25 @@ struct ServerRowView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(server.isFavorite ? "取消收藏" : "收藏")
                 }
-                Text(addressSubtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                // 归属地行：国家 地区 城市（国旗在行右侧）；无归属地不显示。
-                if let location = server.location, !location.isEmpty {
-                    Text(location)
+                // 预览图第二行：终端图标 + root@地址:端口。
+                HStack(spacing: 5) {
+                    Image(systemName: "terminal")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text("\(server.username)@\(server.displayAddress)")
                         .lineLimit(1)
                 }
-                if let lastConnectedAt = server.lastConnectedAt {
-                    Text("上次连接 \(Self.relativeFormatter.localizedString(for: lastConnectedAt, relativeTo: Date()))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                // 预览图第三行：绿点 + 在线 · 系统 · 归属地 · 上次连接。
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(server.lastKnownReachable ? Color.mistSuccess : Color.gray)
+                        .frame(width: 7, height: 7)
+                    Text(statusLineText)
                         .lineLimit(1)
                 }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
 
             Spacer()
@@ -1022,20 +1238,26 @@ struct ServerRowView: View {
                     .accessibilityLabel("正在连接")
             }
 
-            if let flag = server.flagEmoji {
-                Text(flag)
-                    .accessibilityLabel("服务器归属地")
-            }
-
+            // 预览图右侧：文件夹按钮装在圆角方形描边框里，最右 chevron。
             Button(action: onOpenSFTP) {
                 Image(systemName: "folder")
-                    .foregroundStyle(Color.mistAccent)
-                    .padding(8)
+                    .foregroundStyle(Color.mistPrimaryText)
+                    .frame(width: 44, height: 44)
+                    .background(Color.primary.opacity(0.05),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.5)
+                    )
             }
             .buttonStyle(.plain)
             .accessibilityLabel("文件")
+
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
         }
-        .padding(.vertical, 4)
+        .padding(14)
         .contentShape(Rectangle())
         .onTapGesture(perform: onConnect)
         .mistGlassCard()
@@ -1161,3 +1383,102 @@ struct GroupManageSheet: View {
     }
 }
 
+
+// MARK: - 快捷入口标签（预览图圆形图标 + 下方文字）
+
+/// 「快速连接」卡里的一个快捷入口：52pt 圆圈图标 + 下方小字。
+/// highlighted 的那个（新建连接）描边更亮，与预览图一致。
+struct QuickEntryLabel: View {
+    let title: String
+    let systemImage: String
+    var highlighted: Bool = false
+
+    var body: some View {
+        VStack(spacing: 7) {
+            Image(systemName: systemImage)
+                .font(.title3)
+                .foregroundStyle(Color.mistPrimaryText)
+                .frame(width: 52, height: 52)
+                .background(Color.primary.opacity(highlighted ? 0.10 : 0.05), in: Circle())
+                .overlay(
+                    Circle().strokeBorder(
+                        Color.primary.opacity(highlighted ? 0.45 : 0.20),
+                        lineWidth: 0.5
+                    )
+                )
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(Color.mistPrimaryText)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+    }
+}
+
+// MARK: - 仪表盘（预览图服务器卡下方的状态卡片）
+
+/// 列表页仪表盘：只轮询一台（调用方选好的 dashboardServer），
+/// 3 秒一采让折线动起来（与详情页同节奏）；离开页面/切后台停轮询，
+/// 照 ServerCardView 的模式。告警判断与小组件缓存与卡片墙同款，
+/// 不另起轮询。换台时调用方用 .id(server.id) 重建本视图，
+/// 旧服务随视图释放、轮询任务弱持有 self 会自己退出。
+struct DashboardSectionView: View {
+    let server: Server
+
+    @State private var statusService = ServerStatusService()
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // 多台时标明仪表盘是哪台的（预览图只有一台、没这行）。
+            Text("仪表盘 · \(server.displayTitle)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ServerStatusView(
+                status: statusService.status,
+                history: statusService.history,
+                isLoading: statusService.isLoading,
+                errorMessage: statusService.errorMessage
+            )
+        }
+        .task {
+            // 后台启动时不轮询，回前台由 onChange 补起（同 ServerCardView H-02）。
+            if scenePhase == .active {
+                statusService.startPolling(server: server, intervalSeconds: 3)
+            }
+        }
+        .onChange(of: statusService.status) { _, newStatus in
+            if let newStatus {
+                StatusAlertService.shared.evaluate(server: server, status: newStatus)
+                WidgetServerCache.record(WidgetServerSnapshot(
+                    id: server.id, name: server.displayTitle,
+                    host: server.host, port: server.port,
+                    reachable: server.lastKnownReachable,
+                    cpuPercent: newStatus.cpuPercent,
+                    memoryPercent: newStatus.memoryPercent,
+                    memoryUsedMB: newStatus.memoryUsedMB,
+                    memoryTotalMB: newStatus.memoryTotalMB,
+                    diskPercent: newStatus.diskPercentComputed,
+                    diskUsedGB: newStatus.diskUsedGB,
+                    diskTotalGB: newStatus.diskTotalGB,
+                    updatedAt: newStatus.updatedAt))
+            }
+        }
+        .onChange(of: statusService.errorMessage) { _, newError in
+            if newError != nil {
+                WidgetServerCache.recordOffline(serverID: server.id, name: server.displayTitle, host: server.host, port: server.port)
+            }
+        }
+        .onDisappear {
+            statusService.stopPolling()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background {
+                statusService.stopPolling()
+            } else if phase == .active {
+                statusService.startPolling(server: server, intervalSeconds: 3)
+            }
+        }
+    }
+}

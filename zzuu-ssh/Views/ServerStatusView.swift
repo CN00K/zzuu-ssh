@@ -303,19 +303,23 @@ struct ServerStatusView: View {
                 HStack(spacing: 12) {
                     ringCard(
                         title: "CPU",
+                        icon: "cpu",
                         trailing: status?.cpuCoreCount.map { "\($0) 核" },
                         percent: status?.cpuPercent,
                         centerText: status?.cpuPercent.map { String(format: "%.0f%%", $0) } ?? "未知",
                         subText: status?.cpuCoreCount.map { "\($0) 核 vCPU" } ?? "核数未知",
+                        footer: loadFooterText,
                         tint: .mistAccent
                     )
                     ringCard(
                         title: "内存",
+                        icon: "memorychip",
                         trailing: status?.memoryTotalMB.map { formatMB($0) },
                         percent: status?.memoryPercent,
                         centerText: status?.memoryPercent.map { String(format: "%.0f%%", $0) } ?? "未知",
                         subText: memoryText,
-                        tint: .mistSuccess
+                        footer: memoryText,
+                        tint: .mistAccent
                     )
                 }
                 diskCard
@@ -344,10 +348,14 @@ struct ServerStatusView: View {
 
     // MARK: 环形小卡
 
-    private func ringCard(title: String, trailing: String?, percent: Double?,
-                          centerText: String, subText: String, tint: Color) -> some View {
+    private func ringCard(title: String, icon: String, trailing: String?, percent: Double?,
+                          centerText: String, subText: String, footer: String, tint: Color) -> some View {
         VStack(spacing: 8) {
-            HStack {
+            HStack(spacing: 6) {
+                // 预览图卡头带小图标（CPU 芯片 / 内存条），银白色。
+                Image(systemName: icon)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.mistAccent)
                 Text(title).font(.subheadline)
                 Spacer()
                 Text(trailing ?? "未知")
@@ -375,6 +383,11 @@ struct ServerStatusView: View {
             }
             .frame(width: 104, height: 104)
             .padding(.vertical, 2)
+            // 预览图环下方有一行小字（CPU 是负载、内存是已用/总量）。
+            Text(footer)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
         .padding(12)
         .frame(maxWidth: .infinity)
@@ -393,20 +406,30 @@ struct ServerStatusView: View {
 
     private var diskCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 6) {
+                Image(systemName: "internaldrive")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.mistAccent)
                 Text("磁盘").font(.subheadline)
                 Spacer()
-                Text(status?.diskPercentComputed.map { "/ · \(String(format: "%.0f%%", $0))" } ?? "未知")
+                Text(diskText)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
+                Text(status?.diskPercentComputed.map { String(format: "%.0f%%", $0) } ?? "未知")
+                    .font(.caption.monospacedDigit())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
             }
             ProgressView(value: (status?.diskPercentComputed ?? 0) / 100)
                 .tint(status?.diskPercentComputed == nil
                       ? Color.gray.opacity(0.4)
                       : ringTint(percent: status?.diskPercentComputed ?? 0, base: .mistAccent))
             HStack {
-                Text(diskText)
-                    .font(.subheadline.monospacedDigit())
+                Text("系统 (/)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Spacer()
                 Text(diskAvailableText)
                     .font(.caption)
@@ -421,25 +444,30 @@ struct ServerStatusView: View {
 
     private var networkCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 6) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.mistAccent)
                 Text("网络").font(.subheadline)
                 Spacer()
-                Text("● 下行  ● 上行")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                // 只有实时采样（60 点），不做预览图里 1h/24h 的假切换。
+                Text("实时")
+                    .font(.caption)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
             }
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
-                    rateRow(symbol: "arrow.down", text: rateText(status?.netRxBytesPerSec), label: "下行")
-                    rateRow(symbol: "arrow.up", text: rateText(status?.netTxBytesPerSec), label: "上行")
-                }
-                .frame(width: 104, alignment: .leading)
-                SparklineView(
-                    series: [history.map(\.netRxBytesPerSec), history.map(\.netTxBytesPerSec)],
-                    colors: [.mistAccent, Color.mistAccent.opacity(0.45)]
-                )
-                .frame(height: 64)
+            HStack(spacing: 16) {
+                rateRow(symbol: "arrow.up", text: rateText(status?.netTxBytesPerSec), label: "上行")
+                rateRow(symbol: "arrow.down", text: rateText(status?.netRxBytesPerSec), label: "下行")
+                Spacer()
             }
+            SparklineView(
+                series: [history.map(\.netRxBytesPerSec), history.map(\.netTxBytesPerSec)],
+                colors: [.mistAccent, Color.primary.opacity(0.40)]
+            )
+            .frame(height: 72)
         }
         .padding(12)
         .chartCardBackground()
@@ -507,6 +535,11 @@ struct ServerStatusView: View {
         return String(format: "已用 %.1f GB · 可用 %.1f GB", used, available)
     }
 
+    private var loadFooterText: String {
+        func f(_ v: Double?) -> String { v.map { String(format: "%.2f", $0) } ?? "未知" }
+        return "负载 \(f(status?.load1))  \(f(status?.load5))  \(f(status?.load15))"
+    }
+
     private var loadHeadline: String {
         guard let load1 = status?.load1 else { return "未知" }
         if let cores = status?.cpuCoreCount {
@@ -563,15 +596,16 @@ struct ServerStatusView: View {
 }
 
 private extension View {
-    /// 图表子卡底：嵌在详情状态玻璃卡里，用低对比面区分，不再叠一层玻璃。
+    /// 图表子卡底：近黑实色（cardBackground）+ 银白发丝描边，与预览图
+    /// 黑玻璃卡一致；以前 primary 0.045 在黑底上是灰色扁平卡。
     func chartCardBackground() -> some View {
         self.background(
-            Color.primary.opacity(0.045),
+            Color.cardBackground,
             in: RoundedRectangle(cornerRadius: 16, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
         )
     }
 }
@@ -743,6 +777,7 @@ struct ServerCardView: View {
                 Button("连接", action: onConnect)
                     .buttonStyle(.borderedProminent)
                     .tint(.mistAccent)
+                    .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
                     .controlSize(.small)
                 Button("详情", action: onOpenDetail)
                     .buttonStyle(.bordered)

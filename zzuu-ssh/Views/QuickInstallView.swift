@@ -108,6 +108,7 @@ struct QuickInstallView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.mistAccent)
+                .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
                 .disabled(isDetecting)
             }
             if let detectError {
@@ -151,6 +152,7 @@ struct QuickInstallView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.mistAccent)
+                .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
                 .controlSize(.small)
                 .disabled(isInstalling || packageManager == nil)
             }
@@ -175,7 +177,7 @@ struct QuickInstallView: View {
                     showConfirm = true
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.mistDanger)
+                .tint(Color.mistDestructiveBackground)
                 .disabled(isInstalling)
                 Text("点“确认并开始安装”后才会执行，确认前不会动服务器。")
                     .font(.caption)

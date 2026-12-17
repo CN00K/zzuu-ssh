@@ -40,6 +40,7 @@ struct LockView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.mistAccent)
+            .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
             .disabled(lock.isUnlocking)
 
             if lock.isUnlocking {

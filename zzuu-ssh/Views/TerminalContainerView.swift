@@ -435,6 +435,7 @@ struct TerminalContainerView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.mistAccent)
+                .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -477,6 +478,7 @@ struct TerminalContainerView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.mistAccent)
+            .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(hex: 0x0B0B0D))

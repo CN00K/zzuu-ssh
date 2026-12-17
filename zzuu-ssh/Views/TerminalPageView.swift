@@ -1082,6 +1082,7 @@ private struct SessionSwitcherSheet: View {
                                 } label: {
                                     Label("关闭", systemImage: "xmark")
                                 }
+                                .tint(Color.mistDestructiveBackground)
                             }
                         }
                         Section {

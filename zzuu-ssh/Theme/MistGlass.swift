@@ -28,6 +28,13 @@ extension Color {
     static var mistAccent: Color { adaptive(light: 0x1C1C1F, dark: 0xE9E9EE) }
     /// 强调色底上的前景：浅色白 / 深色近黑（银白底配白字看不见，必须反转）
     static var mistOnAccent: Color { adaptive(light: 0xFFFFFF, dark: 0x111113) }
+    /// 左滑按钮底色：浅色石墨黑 / 深色深灰 #2E2E34，白字可读。
+    /// 深色全局 tint 是银白，左滑按钮默认拿 tint 当底会白底白字，
+    /// 所以左滑按钮逐个显式 .tint(这个色)，删除按钮用 mistDanger。
+    static var mistSwipeBackground: Color { adaptive(light: 0x1C1C1F, dark: 0x2E2E34) }
+    /// 破坏性按钮底色（左滑删除 / 确认安装）：深红，白字可读；
+    /// mistDanger 深色值是提亮的浅红，只适合做前景色、不适合当底。
+    static var mistDestructiveBackground: Color { adaptive(light: 0xC0392B, dark: 0xB03A34) }
 
     /// 页面渐变顶部：深色黑玻璃 #17171A / 浅色银白 #F4F4F6
     static var pageTop: Color { adaptive(light: 0xF4F4F6, dark: 0x17171A) }
@@ -57,14 +64,16 @@ extension Color {
 }
 
 extension View {
-    /// 黑玻璃卡片：squircle continuous 圆角 16、玻璃质感 ultraThinMaterial +
-    /// 发丝描边 + 轻阴影
+    /// 黑玻璃卡片：squircle continuous 圆角 16、近黑实色底（cardBackground）
+    /// + 银白发丝描边 + 轻阴影。与预览图对齐：以前用 ultraThinMaterial，
+    /// 在纯黑页面上会被系统材质提亮成灰色扁平卡，与黑玻璃预览不符，
+    /// 所以改实色近黑底，描边提亮到 0.14 勾出玻璃边缘。
     func mistGlassCard() -> some View {
         self
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                    .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
             )
             .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 2)
     }

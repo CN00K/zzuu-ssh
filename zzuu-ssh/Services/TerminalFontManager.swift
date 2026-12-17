@@ -237,6 +237,7 @@ struct TerminalFontPickerView: View {
                             } label: {
                                 Label("删除", systemImage: "trash")
                             }
+                            .tint(Color.mistDestructiveBackground)
                         }
                     }
                 }

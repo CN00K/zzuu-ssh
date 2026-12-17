@@ -124,9 +124,12 @@ struct QuickConnectBar: View {
     @State private var hint: String?
 
     var body: some View {
+        // 与预览图对齐：快连输入收敛进「快速连接」小节卡的下半部，
+        // 只留一行输入（地址 + 密码 + 连接），不再自带卡片和示例行；
+        // 解析失败的中文提示仍在输入行下方显示。
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                TextField("快速连接：user@host:port", text: $input)
+                TextField("user@host:port", text: $input)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
@@ -139,24 +142,21 @@ struct QuickConnectBar: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 Button("连接", action: connectTapped)
-                    .buttonStyle(.borderedProminent)
-                    .tint(.mistAccent)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.mistOnAccent)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(Color.mistAccent, in: Capsule())
+                    .buttonStyle(.plain)
                     .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .opacity(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.4 : 1)
             }
             if let hint {
                 Text(hint)
                     .font(.caption)
                     .foregroundStyle(Color.mistDanger)
-            } else {
-                Text("例如 root@1.2.3.4:22；端口可省（默认 22），用户名可省（默认 root）")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
-        .padding(10)
-        .mistGlassCard()
-        .padding(.horizontal)
-        .padding(.top, 8)
     }
 
     private func connectTapped() {

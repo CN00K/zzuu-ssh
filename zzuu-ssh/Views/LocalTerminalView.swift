@@ -83,6 +83,7 @@ struct LocalTerminalView: View {
                         Button("重试") { startSession() }
                             .buttonStyle(.borderedProminent)
                             .tint(.mistAccent)
+                            .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
                         // (第 6 轮审计 I-01) rootfs 升级或损坏到自愈修不好时，
                         // 失败页只有“重试”，会原样再抛同一个错，本地终端永久
                         // 死机。这里给重置入口：删 rootfs，下次启动重装。
@@ -138,6 +139,7 @@ struct LocalTerminalView: View {
             Button(buttonTitle) { startSession() }
                 .buttonStyle(.borderedProminent)
                 .tint(.mistAccent)
+                .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

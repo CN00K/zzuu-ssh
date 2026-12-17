@@ -44,13 +44,14 @@ struct SnippetPickerView: View {
                                         } label: {
                                             Label("删除", systemImage: "trash")
                                         }
+                                        .tint(Color.mistDestructiveBackground)
                                         Button {
                                             editingSnippet = snippet
                                             showingEditor = true
                                         } label: {
                                             Label("编辑", systemImage: "pencil")
                                         }
-                                        .tint(Color.mistAccent)
+                                        .tint(Color.mistSwipeBackground)
                                     }
                                 }
                             }

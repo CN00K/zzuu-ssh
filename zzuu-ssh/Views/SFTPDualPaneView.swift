@@ -105,6 +105,7 @@ struct LocalFilesPaneView: View {
                                 Button("删除", role: .destructive) {
                                     deletingEntry = entry
                                 }
+                                .tint(Color.mistDestructiveBackground)
                             }
                             // U14 拖出：本地文件直接给文件 URL，拖到“文件”App 即复制。
                             .modifier(LocalFileDragModifier(entry: entry))

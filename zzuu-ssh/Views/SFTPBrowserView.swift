@@ -737,6 +737,7 @@ struct SFTPBrowserView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.mistAccent)
+            .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
             // (第 12 轮 R12-N11) 落盘失败的重试入口：不重新下载，移留下的那份
             // 临时文件；移成功后清掉错误屏回到列表（失败时 moveDownloadToDocuments
             // 会重写 errorMessage 与 failedMove，入口仍在）。
@@ -772,6 +773,7 @@ struct SFTPBrowserView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.mistAccent)
+            .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -805,13 +807,16 @@ struct SFTPBrowserView: View {
                 )
                     .listRowSeparator(.hidden)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        // 左滑显式配色：深色全局 tint 银白会白底白字。
                         Button("改名") {
                             renamingEntry = entry
                             renameText = entry.name
                         }
+                        .tint(Color.mistSwipeBackground)
                         Button("删除", role: .destructive) {
                             deletingEntry = entry
                         }
+                        .tint(Color.mistDestructiveBackground)
                     }
                     .contextMenu {
                         Button("改名") {
