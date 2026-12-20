@@ -1574,7 +1574,11 @@ extension OpenSSHKeyParser {
         }
         for _ in 0..<64 {
             for i in stride(from: 0, to: 8, by: 2) {
-                blowfish.encipher(&words[i], &words[i + 1])
+                var left = words[i]
+                var right = words[i + 1]
+                blowfish.encipher(&left, &right)
+                words[i] = left
+                words[i + 1] = right
             }
         }
         var output = Data()
