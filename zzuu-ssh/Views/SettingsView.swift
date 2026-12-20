@@ -163,7 +163,7 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(Color.mistWarning)
                 }
-                Text("免费 Apple ID 侧载时 CloudKit 容器可能开不通；开不通只留本地使用，不影响其他功能。")
+                Text("同步走默认 iCloud 容器（跟当前签名 bundle id 走）；当前签名不支持时显示不可用，只留本地使用，不影响其他功能。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -211,6 +211,14 @@ struct SettingsView: View {
                 aboutRow(label: "邮箱", value: "wwwzzuume@gmail.com")
                 aboutRow(label: "仓库", value: "github.com/CN00K/zzuu-ssh")
                 aboutRow(label: "许可证", value: "GPLv3 开源")
+                // 证书重签核对（2026-12-20）：运行时实际 bundle id 与推导的
+                // 小组件扩展 ID，签名后在这里对一眼扩展有没有跟上。
+                Text("主 App bundle ID: \(WidgetServerCache.mainAppBundleID)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("小组件扩展 ID (推导): \(WidgetServerCache.widgetExtensionBundleID)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .navigationTitle("设置")

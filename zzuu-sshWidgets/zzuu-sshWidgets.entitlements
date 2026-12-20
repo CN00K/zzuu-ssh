@@ -4,6 +4,12 @@
   zzuu-sshWidgets.entitlements — 小组件 extension 的 capabilities（v4 F13）：
   只勾 App Groups（group.me.zzuu.zzuu-ssh），与主 App 的 entitlements
   同一个 group；小组件只读共享缓存，不碰 iCloud。
+  ESign 证书重签时此组不在证书 profile 里会被剥/替换：运行时由
+  WidgetServerCache 探测证书组（group.8c790ee2567cb4c6.1~.5 等），
+  两边同一套推导逻辑；这里保留原值供正规签名。
+  签名时须保留扩展（不要删 PlugIns），否则小组件没了（主 App 不受影响）；
+  扩展 bundle id 构建期为 me.zzuu.zzuu-ssh.widgets，签名工具改主 ID 时
+  通常连带改成 <新主ID>.widgets，与运行时推导一致。
 -->
 <plist version="1.0">
 <dict>

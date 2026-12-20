@@ -8,6 +8,15 @@
   勾 iCloud（CloudKit）与 App Groups 时保持与这里一致。
   注意：免费 Apple ID 不一定能建 CloudKit 容器，见 CloudSyncService
   的降级处理——同步开不了时只本地用，不崩。
+  ESign 证书重签（2026-12-20）：证书 profile 里没有 iCloud.me.zzuu.zzuu-ssh
+  容器与 group.me.zzuu.zzuu-ssh 组，重签时这两项会被剥/替换，运行时不能依赖：
+  CloudKit 代码改用 CKContainer.default()（跟重签后 bundle id 走），
+  App Group 由 WidgetServerCache 运行时探测（group.<主 bundle id>、
+  group.me.zzuu.zzuu-ssh、证书组 group.8c790ee2567cb4c6.1~.5）。
+  这里保留原值供正规签名；increased-memory-limit 与
+  extended-virtual-addressing 证书已给（本地 iSH 终端吃内存），一并声明。
+  推送 aps-environment 不声明：软件只用本地通知（StatusAlertService），
+  没有远程推送注册，无谓声明只会增加签名被剥/被拒的风险。
 -->
 <plist version="1.0">
 <dict>
@@ -23,5 +32,9 @@
 	<array>
 		<string>group.me.zzuu.zzuu-ssh</string>
 	</array>
+	<key>com.apple.developer.kernel.increased-memory-limit</key>
+	<true/>
+	<key>com.apple.developer.kernel.extended-virtual-addressing</key>
+	<true/>
 </dict>
 </plist>

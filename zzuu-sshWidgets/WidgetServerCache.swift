@@ -88,8 +88,48 @@ struct WidgetServerSnapshot: Codable, Identifiable, Equatable {
 // MARK: - 缓存读写（主 App 写、Widget Extension 读）
 
 enum WidgetServerCache {
-    /// App Group id（协调人建 capability 时用同一个；两边 entitlements 都要勾上）。
-    static let appGroupID = "group.me.zzuu.zzuu-ssh"
+    /// 主 App bundle id（运行时实际值）：主 App 侧就是 Bundle.main；
+    /// 小组件扩展侧 Bundle.main 是扩展自己的 bundle（<主ID>.widgets），
+    /// 剥掉 .widgets 后缀推导回主 ID，两边结果一致。ESign 证书重签换了
+    /// 主 bundle id 后，扩展 ID 与 App Group 都跟着推导，不写死。
+    static var mainAppBundleID: String {
+        let own = Bundle.main.bundleIdentifier ?? "me.zzuu.zzuu-ssh"
+        if own.hasSuffix(".widgets") {
+            return String(own.dropLast(".widgets".count))
+        }
+        return own
+    }
+
+    /// 小组件扩展 bundle id（推导）：主 ID + ".widgets"。
+    /// pbxproj 构建期原值 me.zzuu.zzuu-ssh.widgets；签名工具改主 ID 时
+    /// 通常连带改扩展 ID 为 <新主ID>.widgets，与此推导一致。
+    /// 签名时须保留扩展（不要删 PlugIns），否则小组件没了（主 App 不受影响）。
+    static var widgetExtensionBundleID: String { mainAppBundleID + ".widgets" }
+
+    /// App Group 候选（依次探测，第一个真能用的为准）：
+    /// 1. group.<运行时主 bundle id>（正规签名 / 签名工具按新 ID 生成组时）
+    /// 2. group.me.zzuu.zzuu-ssh（工程 entitlements 原值）
+    /// 3. 证书组 group.8c790ee2567cb4c6.1 ~ .5（ESign 证书 profile 实况，
+    ///    证书里没有 group.me.zzuu.zzuu-ssh，重签时靠这组共享）
+    static var appGroupCandidates: [String] {
+        var seen = Set<String>()
+        return (["group.\(mainAppBundleID)", "group.me.zzuu.zzuu-ssh"]
+            + (1...5).map { "group.8c790ee2567cb4c6.\($0)" })
+            .filter { seen.insert($0).inserted }
+    }
+
+    /// 实际选用的 App Group id：用 containerURL 探测——没有该组 entitlement
+    /// 时返回 nil（UserDefaults(suiteName:) 没权限也会返回对象、写读自洽但
+    /// 不共享，不能拿它当探测标准）。全都不可用时退回第一个候选，
+    /// sharedDefaults 读写静默失败、小组件显示空状态，不崩。
+    static var appGroupID: String {
+        for candidate in appGroupCandidates
+        where FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: candidate) != nil {
+            return candidate
+        }
+        return appGroupCandidates.first ?? "group.me.zzuu.zzuu-ssh"
+    }
     /// 缓存键：全部服务器快照的 JSON 数组。
     static let cacheKey = "zzuu-ssh.widget.serverSnapshots"
     /// 小组件时间线刷新间隔（WidgetKit 预算有限，15 分钟一档；

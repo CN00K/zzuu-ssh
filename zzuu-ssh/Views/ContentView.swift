@@ -22,6 +22,8 @@ struct ContentView: View {
     // v4 F13：小组件深链点进来时切回“服务器”Tab（详情页由列表页打开）。
     @State private var selectedTab = 0
     @State private var deepLink = DeepLinkStore.shared
+    /// 外部打开私钥文件时弹的添加服务器页（带私钥数据进去走导入流程）。
+    @State private var keyImportSheet: PendingPrivateKeyImport?
 
     var body: some View {
         ZStack {
@@ -90,6 +92,25 @@ struct ContentView: View {
         .onChange(of: deepLink.pendingMismatchRequest) { _, request in
             if request != nil { selectedTab = 0 }
         }
+        // 外部打开的私钥：切回服务器 Tab 并弹添加页；锁着时不弹，
+        // 解锁后由下面 onChange(lock.isUnlocked) 补弹。
+        .onChange(of: deepLink.pendingPrivateKeyImport) { _, pending in
+            if pending != nil { selectedTab = 0; presentKeyImportIfUnlocked() }
+        }
+        .onChange(of: lock.isUnlocked) { _, _ in
+            presentKeyImportIfUnlocked()
+        }
+        .sheet(item: $keyImportSheet) { pending in
+            AddServerView(server: nil, initialKeyData: pending.data,
+                          initialKeyFileName: pending.fileName)
+        }
+    }
+
+    private func presentKeyImportIfUnlocked() {
+        guard !lock.isEnabled || lock.isUnlocked,
+              let pending = deepLink.pendingPrivateKeyImport else { return }
+        deepLink.pendingPrivateKeyImport = nil
+        keyImportSheet = pending
     }
 
     /// 冷启动恢复 + 消费暂存的深链连接请求（第 3 轮 S-03）。

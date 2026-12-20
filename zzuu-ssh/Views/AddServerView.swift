@@ -28,14 +28,32 @@ struct AddServerView: View {
 
     @State private var showKeyImporter = false
     @State private var errorMessage: String?
+    // 私钥导入内联状态行（2026-12-20）：导入结果必须在表单里看得见，
+    // 不能只靠 alert——fileImporter 刚 dismiss 时同视图 alert 在 SwiftUI
+    // 里经常弹不出来，用户看到的就是“选了文件没反应”（根因链之一）。
+    @State private var keyImportStatus: String?
+    @State private var keyImportStatusIsError = false
+    /// 等口令的加密私钥原始数据（文件导入 / 粘贴 / 外部打开共用）。
+    @State private var pendingKeyData: Data?
+    @State private var pendingKeySourceName = ""
+    @State private var showPassphrasePrompt = false
+    @State private var passphraseInput = ""
+    @State private var passphrasePromptMessage = ""
+    /// 保存时发现粘贴的是加密私钥：输完口令解密成功后接着保存。
+    @State private var saveAfterPassphrase = false
+    /// 外部文件「用 zzuu-ssh 打开」带进来的私钥（onAppear 立即走导入流程）。
+    private let initialKeyData: Data?
+    private let initialKeyFileName: String
     /// 第 5 轮审计 U-07：numberPad 没有 Return 键，端口输完收不起键盘；
     /// 键盘工具栏放一个“完成”按钮，焦点收起即收键盘。
     @FocusState private var portFocused: Bool
 
     private static let newGroupOption = "__new_group__"
 
-    init(server: Server?) {
+    init(server: Server?, initialKeyData: Data? = nil, initialKeyFileName: String = "") {
         self.editingServer = server
+        self.initialKeyData = initialKeyData
+        self.initialKeyFileName = initialKeyFileName
         _name = State(initialValue: server?.name ?? "")
         _host = State(initialValue: server?.host ?? "")
         _portText = State(initialValue: server.map { String($0.port) } ?? "22")
@@ -143,6 +161,17 @@ struct AddServerView: View {
                         SecureField(editingServer == nil ? "密码" : "密码（留空表示不改）", text: $password)
                     } else {
                         Button("从文件导入私钥") { showKeyImporter = true }
+                        Text("支持 OpenSSH / PKCS#8 / SEC1 / PKCS#1 / PuTTY PPK，PEM 或二进制（.bin/.der 等按内容识别，不看扩展名）；加密私钥选完会立刻让输口令，解密后存本机 Keychain。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        // 导入结果内联状态行：成功显示识别结果，失败显示中文原因。
+                        if let keyImportStatus {
+                            Label(keyImportStatus,
+                                  systemImage: keyImportStatusIsError
+                                    ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(keyImportStatusIsError ? Color.mistDanger : Color.mistSuccess)
+                        }
                         Text("或直接粘贴私钥内容（与导入文件共用同一份内容）：")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -151,6 +180,10 @@ struct AddServerView: View {
                             .frame(minHeight: 120)
                             .autocapitalization(.none)
                             .autocorrectionDisabled()
+                        Button("识别粘贴的私钥") {
+                            attemptKeyImport(data: Data(privateKeyPEM.utf8), sourceName: "粘贴内容")
+                        }
+                        .disabled(privateKeyPEM.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
             }
@@ -177,16 +210,66 @@ struct AddServerView: View {
                 switch result {
                 case .success(let urls):
                     guard let url = urls.first else { return }
-                    // 导入文件读到的内容直接写进同一个 privateKeyPEM，
-                    // 与粘贴框互通。
-                    if let text = try? String(contentsOf: url, encoding: .utf8) {
-                        privateKeyPEM = text
-                    } else {
-                        errorMessage = "读取私钥文件失败，请确认是 PEM 文本文件。"
+                    // 根因级修复（2026-12-20「选了文件没反应」）：
+                    // 1) 必须开 security-scoped 访问再读，否则从「文件」/iCloud
+                    //    选的文件读不到（旧代码漏了这一步）；
+                    // 2) 读 Data 按内容识别，不再 String(utf8) 读，二进制
+                    //    .bin/.der 不再直接失败；
+                    // 3) 结果写内联状态行，不只靠 alert（fileImporter dismiss
+                    //    时 alert 经常弹不出来）。
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    do {
+                        let data = try Data(contentsOf: url)
+                        attemptKeyImport(data: data, sourceName: url.lastPathComponent)
+                    } catch {
+                        setKeyImportStatus("读取文件失败：\(error.localizedDescription)", isError: true)
                     }
                 case .failure(let error):
-                    errorMessage = error.localizedDescription
+                    setKeyImportStatus("选择文件失败：\(error.localizedDescription)", isError: true)
                 }
+            }
+            .onAppear {
+                if let initialKeyData {
+                    authMethod = .privateKey
+                    attemptKeyImport(data: initialKeyData,
+                                     sourceName: initialKeyFileName.isEmpty ? "外部文件" : initialKeyFileName)
+                }
+            }
+            // 口令输入用 sheet 不用 alert：与保存失败 alert 同视图叠两个
+            // alert 在 SwiftUI 里会互相顶掉，sheet 呈现更稳。
+            .sheet(isPresented: $showPassphrasePrompt) {
+                NavigationStack {
+                    Form {
+                        Section {
+                            SecureField("私钥口令", text: $passphraseInput)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        } footer: {
+                            Text(passphrasePromptMessage)
+                        }
+                    }
+                    .navigationTitle("输入私钥口令")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") {
+                                showPassphrasePrompt = false
+                                pendingKeyData = nil
+                                saveAfterPassphrase = false
+                                setKeyImportStatus("已取消：加密私钥未导入", isError: true)
+                            }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("解密导入") {
+                                showPassphrasePrompt = false
+                                confirmPassphrase()
+                            }
+                            .disabled(passphraseInput.isEmpty)
+                        }
+                    }
+                }
+                .presentationDetents([.medium])
             }
             .alert("保存失败", isPresented: Binding(
                 get: { errorMessage != nil },
@@ -213,6 +296,73 @@ struct AddServerView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
+    }
+
+    // MARK: - 私钥导入（文件 / 粘贴 / 外部打开共用）
+
+    private func setKeyImportStatus(_ message: String, isError: Bool) {
+        keyImportStatus = message
+        keyImportStatusIsError = isError
+    }
+
+    /// 尝试导入一份私钥数据：成功填规范化 PEM + 内联状态行；
+    /// 加密的立刻弹口令框（不等保存）；失败内联显示中文原因。
+    private func attemptKeyImport(data: Data, sourceName: String) {
+        do {
+            let normalized = try OpenSSHKeyParser.normalize(data: data, passphrase: nil)
+            applyImportedKey(normalized, sourceName: sourceName)
+        } catch let error as OpenSSHKeyError where error.isNeedsPassphrase {
+            pendingKeyData = data
+            pendingKeySourceName = sourceName
+            passphraseInput = ""
+            passphrasePromptMessage = "\(sourceName) 是加密私钥。输入口令解密导入；解密后以未加密形式存本机 Keychain。"
+            setKeyImportStatus("已选 \(sourceName)：加密私钥，请输入口令", isError: false)
+            // fileImporter 刚 dismiss 时同视图 alert 可能弹不出来，
+            // 稍等一拍再弹（内联状态行已先给出反馈）。
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                showPassphrasePrompt = true
+            }
+        } catch {
+            setKeyImportStatus("导入失败（\(sourceName)）：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func confirmPassphrase() {
+        guard let pendingKeyData else { return }
+        do {
+            let normalized = try OpenSSHKeyParser.normalize(
+                data: pendingKeyData, passphrase: passphraseInput)
+            self.pendingKeyData = nil
+            passphraseInput = ""
+            applyImportedKey(normalized, sourceName: pendingKeySourceName)
+            if saveAfterPassphrase {
+                saveAfterPassphrase = false
+                save()
+            }
+        } catch {
+            // 口令错：内联状态行报清楚，并重新弹口令框让改（不存坏钥匙）。
+            setKeyImportStatus("口令不正确（\(pendingKeySourceName)），请重新输入", isError: true)
+            passphrasePromptMessage = "口令不正确，请重新输入。解密后以未加密形式存本机 Keychain。"
+            passphraseInput = ""
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                showPassphrasePrompt = true
+            }
+        }
+    }
+
+    private func applyImportedKey(_ normalized: NormalizedPrivateKey, sourceName: String) {
+        privateKeyPEM = normalized.pem
+        authMethod = .privateKey
+        var message = "已导入：\(normalized.algorithmDescription) / \(normalized.formatDescription) 格式"
+        if normalized.wasEncrypted {
+            message += "（已解密，保存后存本机 Keychain）"
+        }
+        if !normalized.comment.isEmpty {
+            message += " · \(normalized.comment)"
+        }
+        setKeyImportStatus(message, isError: false)
     }
 
     private func save() {
@@ -246,6 +396,35 @@ struct AddServerView: View {
         // 名称留空时用主机名兜底。
         let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = displayName.isEmpty ? trimmedHost : displayName
+
+        // 私钥保存前校验（2026-12-20）：粘贴/导入的任何格式都在这里
+        // 规范化成未加密 OpenSSH PEM 再存 Keychain；加密的弹口令框，
+        // 解密成功后接着保存；格式不对内联报错，不存坏钥匙。
+        // 编辑时留空表示不改，跳过校验。
+        let trimmedKey = privateKeyPEM.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKey.isEmpty {
+            do {
+                let normalized = try OpenSSHKeyParser.normalize(text: trimmedKey, passphrase: nil)
+                privateKeyPEM = normalized.pem
+            } catch let error as OpenSSHKeyError where error.isNeedsPassphrase {
+                pendingKeyData = Data(trimmedKey.utf8)
+                pendingKeySourceName = "粘贴的私钥"
+                saveAfterPassphrase = true
+                passphraseInput = ""
+                passphrasePromptMessage = "粘贴的是加密私钥。输入口令解密后保存；解密后以未加密形式存本机 Keychain。"
+                setKeyImportStatus("加密私钥，请输入口令后保存", isError: false)
+                showPassphrasePrompt = true
+                return
+            } catch {
+                setKeyImportStatus("私钥无法识别：\(error.localizedDescription)", isError: true)
+                errorMessage = "私钥无法识别：\(error.localizedDescription)"
+                return
+            }
+        } else if editingServer == nil, authMethod == .privateKey {
+            setKeyImportStatus("请先导入或粘贴私钥", isError: true)
+            errorMessage = "请先导入或粘贴私钥。"
+            return
+        }
 
         if let server = editingServer {
             // 第 3 轮审计 S-04：Keychain 先写、再落库。写失败就报错、

@@ -67,6 +67,19 @@ struct zzuu_sshApp: App {
                     }
                 }
                 .onOpenURL { url in
+                    // 外部文件「用 zzuu-ssh 打开」（Info.plist 已声明
+                    // CFBundleDocumentTypes）：读成 Data 交 DeepLinkStore，
+                    // ContentView 弹添加服务器页走私钥导入流程，不静默存。
+                    // 锁着时只暂存，解锁后才弹（同深链 S-03 口径）。
+                    if url.isFileURL {
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        if let data = try? Data(contentsOf: url), data.count <= 1_048_576 {
+                            DeepLinkStore.shared.pendingPrivateKeyImport =
+                                PendingPrivateKeyImport(data: data, fileName: url.lastPathComponent)
+                        }
+                        return
+                    }
                     guard let link = WidgetDeepLink.parse(url),
                           let server = serverStore.servers.first(where: { $0.id == link.serverID })
                     else { return }

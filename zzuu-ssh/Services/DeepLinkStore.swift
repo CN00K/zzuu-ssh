@@ -17,6 +17,15 @@ struct HostKeyRequest: Equatable {
     let keyString: String
 }
 
+/// 外部文件「用 zzuu-ssh 打开」带进来的私钥（2026-12-20）：
+/// App 入口 onOpenURL 读成 Data 后暂存这里，ContentView 消费后
+/// 弹添加服务器页走同一套导入流程（不静默存）。
+struct PendingPrivateKeyImport: Equatable, Identifiable {
+    let id = UUID()
+    let data: Data
+    let fileName: String
+}
+
 @Observable
 final class DeepLinkStore {
     static let shared = DeepLinkStore()
@@ -44,6 +53,9 @@ final class DeepLinkStore {
     /// 列表页消费后置 nil，交给现有的 pendingMismatch 警告框（F18）。
     /// (第 8 轮 M-04) host / port 同上，是失败当时的快照。
     var pendingMismatchRequest: HostKeyRequest?
+
+    /// 外部打开的私钥文件；锁着时先暂存，解锁后才弹添加页。消费后置 nil。
+    var pendingPrivateKeyImport: PendingPrivateKeyImport?
 
     private init() {}
 }

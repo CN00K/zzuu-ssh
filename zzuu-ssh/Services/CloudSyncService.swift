@@ -88,9 +88,11 @@ final class CloudSyncService {
 
     // MARK: - 常量
 
-    /// CloudKit 容器：默认容器 = iCloud.<Bundle ID>。
-    /// Bundle ID 是 me.zzuu.zzuu-ssh（见 pbxproj），须与 entitlements 一致。
-    static let containerIdentifier = "iCloud.me.zzuu.zzuu-ssh"
+    /// CloudKit 容器：用默认容器 CKContainer.default()（= iCloud.<运行时 bundle id>）。
+    /// 正规签名时即 iCloud.me.zzuu.zzuu-ssh；ESign 证书重签换 bundle id 后
+    /// 自动跟证书走（证书有 iCloud 容器但不是 iCloud.me.zzuu.zzuu-ssh，
+    /// 写死旧容器在重签包里没有权限、同步必失败）。降级逻辑不变：
+    /// 容器不可用只本地用，不崩、不弹误导错误。
 
     private static let serverRecordType = "ZZUU_Server"
     private static let secretRecordType = "ZZUU_ServerSecret"
@@ -223,7 +225,7 @@ final class CloudSyncService {
     func refreshAvailability() async {
         do {
             // v3 CI 核对：accountStatus() 的 async 版签名（iOS 15+）。
-            let status = try await CKContainer(identifier: Self.containerIdentifier).accountStatus()
+            let status = try await CKContainer.default().accountStatus()
             switch status {
             case .available:
                 availability = .available
@@ -601,7 +603,7 @@ final class CloudSyncService {
     }
 
     private nonisolated static func privateDatabase() -> CKDatabase {
-        CKContainer(identifier: containerIdentifier).privateCloudDatabase
+        CKContainer.default().privateCloudDatabase
     }
 
     private nonisolated static func fetchAllRemote() async throws -> RemoteSnapshot {
@@ -864,7 +866,7 @@ final class CloudSyncService {
             case .quotaExceeded:
                 return "iCloud 存储空间不足，同步失败；本地数据不受影响。"
             case .permissionFailure:
-                return "没有 iCloud 容器权限（免费 Apple ID 侧载可能开不通 CloudKit 容器），仅本地使用。"
+                return "没有 iCloud 容器权限（当前签名可能没有 CloudKit 容器），仅本地使用。"
             case .serviceUnavailable:
                 return "iCloud 容器未开通或服务不可用，仅本地使用。"
             case .unknownItem:

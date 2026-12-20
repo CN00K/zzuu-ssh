@@ -467,7 +467,8 @@ public final class SSHConnectionManager {
         case .password:
             password = KeychainStore.shared.password(for: snapshot.id)
         case .privateKey:
-            // 有私钥先试公钥：解析失败直接报清楚（RSA / 加密私钥都在这里拦下）。
+            // 有私钥先试公钥：解析失败直接报清楚（导入时已规范化为未加密
+            // OpenSSH PEM，含 RSA；旧 Keychain PEM 同样走全格式解析）。
             if let pem = KeychainStore.shared.privateKeyPEM(for: snapshot.id) {
                 do {
                     privateKey = try OpenSSHKeyParser.parse(pem)

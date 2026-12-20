@@ -95,5 +95,55 @@
 			</array>
 		</dict>
 	</array>
+	<!-- 文件访问（2026-12-20 证书适配）：自己声明，不依赖签名工具的「开启文件访问」开关注入。
+	     UIFileSharingEnabled 让「文件」App 能看到应用文档；LSSupportsOpeningDocumentsInPlace
+	     让外部文件以原地打开方式交给本 App（onOpenURL 收到 security-scoped URL）。 -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<!-- 私钥文件「用 zzuu-ssh 打开」：public.data 兜底（.bin 等任意扩展名按内容识别），
+	     另声明私钥常见扩展名的导入 UTI。LSHandlerRank=Alternate，不抢默认打开方式。 -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>SSH 私钥</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>me.zzuu.zzuu-ssh.private-key</string>
+				<string>public.data</string>
+				<string>public.text</string>
+			</array>
+		</dict>
+	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>me.zzuu.zzuu-ssh.private-key</string>
+			<key>UTTypeDescription</key>
+			<string>SSH 私钥文件</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>ppk</string>
+					<string>pem</string>
+					<string>key</string>
+					<string>der</string>
+					<string>bin</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>
