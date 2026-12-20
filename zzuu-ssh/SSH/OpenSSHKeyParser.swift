@@ -1564,9 +1564,13 @@ extension OpenSSHKeyParser {
             blowfish.expandKey(salt: [], key: [UInt8](sha2Pass))
         }
         let magic = [UInt8]("OxychromaticBlowfishSwatDynamite".utf8)
-        var words: [UInt32] = (0..<8).map { i in
-            (UInt32(magic[i * 4]) << 24) | (UInt32(magic[i * 4 + 1]) << 16)
-                | (UInt32(magic[i * 4 + 2]) << 8) | UInt32(magic[i * 4 + 3])
+        var words: [UInt32] = []
+        for i in 0..<8 {
+            var word: UInt32 = UInt32(magic[i * 4]) << 24
+            word |= UInt32(magic[i * 4 + 1]) << 16
+            word |= UInt32(magic[i * 4 + 2]) << 8
+            word |= UInt32(magic[i * 4 + 3])
+            words.append(word)
         }
         for _ in 0..<64 {
             for i in stride(from: 0, to: 8, by: 2) {
@@ -1659,8 +1663,13 @@ extension OpenSSHKeyParser {
             let isLast = blockIndex == blocks.count - 1
             counter += UInt64(block.count)
             var padded = block + [UInt8](repeating: 0, count: 128 - block.count)
-            var message: [UInt64] = (0..<16).map { i in
-                (0..<8).reduce(UInt64(0)) { $0 | (UInt64(padded[i * 8 + $1]) << UInt64($1 * 8)) }
+            var message: [UInt64] = []
+            for i in 0..<16 {
+                var word: UInt64 = 0
+                for j in 0..<8 {
+                    word |= UInt64(padded[i * 8 + j]) << UInt64(j * 8)
+                }
+                message.append(word)
             }
             padded = []
             var v = h + blake2bIV
