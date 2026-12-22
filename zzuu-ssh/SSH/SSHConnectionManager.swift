@@ -74,8 +74,10 @@ public enum SSHConnectionError: Error, LocalizedError {
     case hostKeyMismatch(fingerprint: String, keyString: String)
     /// 从未见过这个 host key：调用方弹确认框，用户确认后存下再重试。
     case unknownHostKey(fingerprint: String, keyString: String)
-    /// 密码与私钥都试过，服务器仍不接受。
-    case authenticationFailed
+    /// 认证没通过，附诊断细节（试了哪几种、服务器开放哪几种）。
+    /// 只说“密码或私钥不正确”会误导：服务器只开放 keyboard-interactive、
+    /// 或根本没开放密码/公钥时，凭据对不对都连不上，必须分清。
+    case authenticationFailed(String)
     /// TCP / 握手失败，附原因。
     case connectionFailed(String)
     /// 通道出了问题（创建失败、已关闭等）。
@@ -97,8 +99,8 @@ public enum SSHConnectionError: Error, LocalizedError {
             return "服务器身份变了（host key 指纹 \(fingerprint) 与上次不同），已拒绝连接，请确认不是中间人攻击"
         case .unknownHostKey(let fingerprint, _):
             return "首次连接该服务器（host key 指纹 \(fingerprint)），请确认后继续"
-        case .authenticationFailed:
-            return "认证失败：密码或私钥不正确"
+        case .authenticationFailed(let detail):
+            return "认证失败：\(detail)"
         case .connectionFailed(let reason):
             return "连接失败：\(reason)"
         case .channelFailed(let reason):
@@ -153,12 +155,43 @@ final class SSHUserAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @unchec
     private var triedPublicKey = false
     private var triedPassword = false
     private var _exhausted = false
+    /// 服务器最近一次告知的可用认证方式（只记我们认得的两种）。
+    /// keyboard-interactive 在现用 Citadel / Wellz26 swift-nio-ssh fork
+    /// 里没有对应 API（上游 NIOSSH 只支持 password + publicKey，
+    /// keyboard-interactive 只是未合并的 PR），availableMethods 里
+    /// 也没有它的标志位可查——所以“两种都没开放”时只能如实提示
+    /// 可能只开放了 keyboard-interactive，不能断言。
+    private var serverOfferedPublicKey = false
+    private var serverOfferedPassword = false
+    private var sawAvailableMethods = false
 
     /// 两种方法都试过、已无计可施（manager 据此报“认证失败”而非笼统的连接失败）。
     var exhausted: Bool {
         lock.lock()
         defer { lock.unlock() }
         return _exhausted
+    }
+
+    /// 认证耗尽时的中文诊断：试了什么、服务器开放什么。
+    var failureDetail: String {
+        lock.lock()
+        defer { lock.unlock() }
+        var tried: [String] = []
+        if triedPublicKey { tried.append("私钥") }
+        if triedPassword { tried.append("密码") }
+        if !tried.isEmpty {
+            return "\(tried.joined(separator: "和"))已被服务器拒绝，请核对用户名与凭据是否属于这台服务器"
+        }
+        if sawAvailableMethods && !serverOfferedPublicKey && !serverOfferedPassword {
+            return "服务器没有开放密码或公钥认证（可能只开放 keyboard-interactive，本软件暂不支持），凭据对不对都连不上"
+        }
+        if privateKey != nil && sawAvailableMethods && !serverOfferedPublicKey {
+            return "服务器没有开放公钥认证，导入的私钥用不上"
+        }
+        if password != nil && sawAvailableMethods && !serverOfferedPassword {
+            return "服务器没有开放密码认证（可能只开放 keyboard-interactive，本软件暂不支持）"
+        }
+        return "没有可尝试的认证方式"
     }
 
     init(username: String, password: String?, privateKey: NIOSSHPrivateKey?) {
@@ -177,6 +210,9 @@ final class SSHUserAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @unchec
         // 与 host key delegate 的写法对齐（锁内只记结论，锁外调 promise）。
         let offer: NIOSSHUserAuthenticationOffer?
         lock.lock()
+        sawAvailableMethods = true
+        serverOfferedPublicKey = serverOfferedPublicKey || availableMethods.contains(.publicKey)
+        serverOfferedPassword = serverOfferedPassword || availableMethods.contains(.password)
         if let privateKey, !triedPublicKey, availableMethods.contains(.publicKey) {
             triedPublicKey = true
             offer = NIOSSHUserAuthenticationOffer(
@@ -448,12 +484,28 @@ public final class SSHConnectionManager {
             knownKey: HostKeyStore.shared.knownKey(forHost: snapshot.host, port: snapshot.port))
         // authenticationMethod 闭包每次调用都包同一个 delegate（见文件头注释）。
         // v3 CI 核对：闭包被调多次时 delegate 状态是否如预期（重连 .never，不应再调）。
-        let settings = SSHClientSettings(
+        var settings = SSHClientSettings(
             host: snapshot.host,
             port: snapshot.port,
             authenticationMethod: { SSHAuthenticationMethod.custom(authDelegate) },
             hostKeyValidator: .custom(hostKeyDelegate)
         )
+        // 算法集必须用 .all，不能用默认 SSHAlgorithms()（2026-12-22
+        // 真机两台连不上后核 Citadel 0.12.1 + Wellz26 fork 0.3.4 源码）：
+        // 默认集只有 AES128/256-GCM 传输、ECDH/curve25519 密钥交换、
+        // ed25519/ECDSA 主机密钥——没有 RSA 主机密钥、没有 DH、没有
+        // CTR 加密。服务器若只开放 RSA 主机密钥 / DH group14 /
+        // aes-ctr（不少 VPS 镜像与加固配置如此），握手协商无交集，
+        // 服务器直接断开，报错只有 ClientHandshakeHandler.Disconnected，
+        // 别的 SSH 工具却能连。RSA 私钥认证同样依赖 .all 注册 RSA
+        // 公钥/签名算法，没注册时 RSA 钥匙 offer 出去服务器不认。
+        // .all 在默认集上追加 AES128CTR、DH group14 (SHA1/SHA256)、
+        // RSA（Citadel Client.swift SSHAlgorithms.all 实读）；追加项
+        // 排在默认强算法之后，现代服务器仍先协商 GCM/curve25519，
+        // 只在无交集时才落到兼容算法。注意 RSA 签名仍是 ssh-rsa
+        // (SHA1)，现代 OpenSSH 默认拒收 SHA1 签名，RSA 私钥连新
+        // 服务器可能仍被拒——那是库的限制，密码/ed25519 不受影响。
+        settings.algorithms = .all
         return HopSettings(settings: settings, hostKeyDelegate: hostKeyDelegate, authDelegate: authDelegate)
     }
 
@@ -568,8 +620,8 @@ public final class SSHConnectionManager {
             }
         }
         if error is SSHConnectionError { return error }
-        if prepared.contains(where: { $0.authDelegate.exhausted }) {
-            return SSHConnectionError.authenticationFailed
+        if let hop = prepared.first(where: { $0.authDelegate.exhausted }) {
+            return SSHConnectionError.authenticationFailed(hop.authDelegate.failureDetail)
         }
         // Citadel 认证耗尽时抛 SSHClientError.allAuthenticationOptionsFailed
         //（Errors.swift ae8562f 实读，SSHClientError 未声明 Equatable，
@@ -578,12 +630,50 @@ public final class SSHConnectionManager {
         if let clientError = error as? SSHClientError {
             switch clientError {
             case .allAuthenticationOptionsFailed:
-                return SSHConnectionError.authenticationFailed
+                let detail = prepared.first?.authDelegate.failureDetail ?? "密码或私钥不正确"
+                return SSHConnectionError.authenticationFailed(detail)
             default:
                 break
             }
         }
-        return SSHConnectionError.connectionFailed(error.localizedDescription)
+        return SSHConnectionError.connectionFailed(Self.describeTransportError(error))
+    }
+
+    /// 把 NIO/Citadel 的英文错误翻成能看懂的中文 + 原始描述。
+    /// 只按错误文本分类（不依赖未核实的错误类型 API）：分不清就原样
+    /// 带出原始描述，至少真机截图能看出卡在哪一层，不再只剩“已断开”。
+    static func describeTransportError(_ error: Error) -> String {
+        let raw = error.localizedDescription
+        let text = ("\(error) " + raw).lowercased()
+        // Citadel 握手被断：ClientHandshakeHandler.Disconnected 是个
+        // 空 struct 错误，localizedDescription 会带 "unknown context
+        // at $地址" 这种无意义文本，绝不能原样甩给用户。握手阶段被
+        // 服务器断开的常见原因：算法无交集（已用 SSHAlgorithms.all
+        // 放宽）、服务器只开放 keyboard-interactive、连接被限流/封禁。
+        if text.contains("clienthandshakehandler") || text.contains("disconnected") {
+            return "握手阶段被服务器断开：可能是服务器算法/认证方式与本软件不兼容，或连接被服务器限流，稍后重试；其他工具能连时请把这句截图反馈"
+        }
+        if text.contains("connecttimeout") || text.contains("timed out") || text.contains("timeout") {
+            // Citadel 握手+认证有写死的 10 秒上限（ClientSession.swift
+            // ClientHandshakeHandler loginTimeout: .seconds(10)，无可配
+            // 入口，0.12.1 源码实读）：慢服务器/高延迟会在这里超时，
+            // 与 TCP 连接超时（30 秒）不是一回事，文案分开说。
+            return "等待服务器响应超时（握手与认证须在 10 秒内完成，慢服务器或网络延迟高时会超时，可重试）"
+        }
+        if text.contains("connectionrefused") || text.contains("connection refused") {
+            return "服务器拒绝连接，端口可能没开或防火墙拦截（原始错误：\(raw)）"
+        }
+        if text.contains("ioOnClosedChannel".lowercased()) || text.contains("alreadyclosed")
+            || text.contains("channel closed") || text.contains("connection closed")
+            || text.contains("connection reset") || text.contains("eof") {
+            return "连接被服务器关闭（原始错误：\(raw)）"
+        }
+        if text.contains("no route") || text.contains("host unreachable")
+            || text.contains("network unreachable") || text.contains("dns")
+            || text.contains("nodename") || text.contains("name or service not known") {
+            return "网络或域名解析不通（原始错误：\(raw)）"
+        }
+        return raw
     }
 
     /// shell 启动失败（PTY / shell 请求被拒等）：已是中文错误原样过，
@@ -591,7 +681,10 @@ public final class SSHConnectionManager {
     ///（建连阶段已经抛过）。
     private func mapStartError(_ error: Error) -> Error {
         if error is SSHConnectionError { return error }
-        return SSHConnectionError.requestFailed(error.localizedDescription)
+        // shell 启动失败单独标明阶段：认证已通过、卡在 PTY/shell 请求，
+        // 与“认证失败”“网络不通”是三回事，文案不能混。
+        return SSHConnectionError.requestFailed(
+            "认证已通过，但 shell 启动失败（PTY/shell 请求被拒或通道被关）：\(Self.describeTransportError(error))")
     }
 
     // MARK: exec（流式，不经过缓冲版 executeCommand）

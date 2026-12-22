@@ -21,7 +21,7 @@ public final class LocalTerminalManager: TerminalDataSource {
 
     public let output: AsyncStream<Data>
 
-    public var onExit: ((Int?) -> Void)?
+    public var onExit: ((Int?, String?) -> Void)?
 
     private let continuation: AsyncStream<Data>.Continuation
     private var session: ISHSession?
@@ -71,7 +71,7 @@ public final class LocalTerminalManager: TerminalDataSource {
             self?.continuation.yield(data)
         }
         ishSession.onExit = { [weak self] code in
-            self?.onExit?(code)
+            self?.onExit?(code, code == 0 ? nil : "本地 shell 已退出（退出码 \(code)）")
             self?.finishStream()
         }
         // 中文键盘（必须）：本地 shell 跑在 C.UTF-8 语言环境下（musl 内置，

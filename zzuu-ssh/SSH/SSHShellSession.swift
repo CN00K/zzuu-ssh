@@ -62,7 +62,7 @@ public final class SSHShellSession: TerminalDataSource {
 
     public let output: AsyncStream<Data>
 
-    public var onExit: ((Int?) -> Void)?
+    public var onExit: ((Int?, String?) -> Void)?
 
     private let continuation: AsyncStream<Data>.Continuation
     private let client: Citadel.SSHClient
@@ -92,6 +92,17 @@ public final class SSHShellSession: TerminalDataSource {
     /// shell 退出码：流正常结束记 0，CommandFailed 记其 exitCode，
     /// 用户主动 close() 时保持 nil。
     private var exitCode: Int?
+    /// 断开原因（中文）：流出错 / shell 秒退 / 通道被关时记下，
+    /// finish 时随 onExit 给终端页显示。以前这些错误全在 pump 里
+    /// 被吞，只剩退出码 nil，终端页只能显示光秃秃的「已断开」。
+    private var disconnectReason: String?
+    /// 是否收到过任何远端输出：shell 刚启动就结束且零输出是典型
+    /// 异常（登录 shell 配置出错、账号被限制、服务器秒踢），要标明。
+    private var receivedAnyOutput = false
+    /// 传输层是否已断（Citadel onDisconnect）：与 shell 正常退出
+    /// 区分——正常退出服务器也会关连接，所以只在没有退出码、
+    /// 没有更具体错误时才用它解释原因。
+    private var transportDropped = false
 
     private var shellTask: Task<Void, Never>?
     /// start() 是否已调过（只允许一次，与 ISHSession 的 alreadyStarted 同款守卫）。
@@ -105,6 +116,15 @@ public final class SSHShellSession: TerminalDataSource {
         var continuation: AsyncStream<Data>.Continuation!
         self.output = AsyncStream<Data> { continuation = $0 }
         self.continuation = continuation
+        // 传输层断开单独记一笔（Citadel-verification.md 实读：
+        // SSHClient.onDisconnect(perform:)）。用户主动 close() 也会
+        // 触发它，靠 closed 标志区分，不误报成网络断开。
+        client.onDisconnect { [weak self] in
+            guard let self else { return }
+            self.locked {
+                if !self.closed { self.transportDropped = true }
+            }
+        }
     }
 
     deinit {
@@ -254,11 +274,15 @@ public final class SSHShellSession: TerminalDataSource {
                     try await enterPTY(cols: cols, rows: rows, environment: [])
                 } catch {
                     completeStart(with: error)
-                    finish(exitCode: exitCodeFromError(error))
+                    finish(exitCode: exitCodeFromError(error),
+                           reason: "shell 启动失败（PTY/shell 请求被拒或通道被关）：\(SSHConnectionManager.describeTransportError(error))")
                     return
                 }
             } else {
-                finish(exitCode: exitCodeFromError(error))
+                // perform 已进入后 withPTY 抛错：shell 通道中途被关 /
+                // 连接中断。原因记下给横幅，不再吞成「已断开」。
+                finish(exitCode: exitCodeFromError(error),
+                       reason: reasonFromStreamError(error))
                 return
             }
         }
@@ -345,10 +369,16 @@ public final class SSHShellSession: TerminalDataSource {
                         switch event {
                         case .stdout(var buffer):
                             let data = buffer.readData(length: buffer.readableBytes) ?? Data()
-                            if !data.isEmpty { self.continuation.yield(data) }
+                            if !data.isEmpty {
+                                self.locked { self.receivedAnyOutput = true }
+                                self.continuation.yield(data)
+                            }
                         case .stderr(var buffer):
                             let data = buffer.readData(length: buffer.readableBytes) ?? Data()
-                            if !data.isEmpty { self.continuation.yield(data) }
+                            if !data.isEmpty {
+                                self.locked { self.receivedAnyOutput = true }
+                                self.continuation.yield(data)
+                            }
                         }
                     }
                     // 流正常结束：shell 以 0 退出（见 TTY.swift
@@ -357,11 +387,18 @@ public final class SSHShellSession: TerminalDataSource {
                     self.recordExitCode(0)
                 } catch let failed as SSHClient.CommandFailed {
                     self.recordExitCode(failed.exitCode)
+                    if failed.exitCode != 0 {
+                        self.recordDisconnectReason(
+                            "远端 shell 已退出（退出码 \(failed.exitCode)）\(self.noOutputHint())")
+                    }
                 } catch {
                     // 取消（close 赢了竞跑）或其他流错误：退出码保持原值
                     //（close 时为 nil，符合“用户主动关”的语义）。
+                    // 非取消的流错误是真断开原因，必须记下——以前这里
+                    // 直接吞掉，是「已断开」没原因的源头之一。
                     if !(error is CancellationError) {
                         self.recordExitCode(nil)
+                        self.recordDisconnectReason(self.reasonFromStreamError(error))
                     }
                 }
             }
@@ -409,6 +446,28 @@ public final class SSHShellSession: TerminalDataSource {
         if exitCode == nil { exitCode = code }
     }
 
+    /// 零输出提示：shell 秒退且什么都没输出时附上，帮定位是
+    /// 登录 shell / 账号限制问题，而不是网络或认证问题。
+    private func noOutputHint() -> String {
+        locked { receivedAnyOutput }
+            ? ""
+            : "，且没有任何输出——可能是登录 shell 配置出错、账号被限制或服务器主动断开"
+    }
+
+    private func recordDisconnectReason(_ reason: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if disconnectReason == nil { disconnectReason = reason }
+    }
+
+    /// 流 / 通道错误翻成中文原因（带原始描述，截图能定位层级）。
+    private func reasonFromStreamError(_ error: Error) -> String {
+        if let failed = error as? SSHClient.CommandFailed {
+            return "远端 shell 已退出（退出码 \(failed.exitCode)）\(noOutputHint())"
+        }
+        return "连接中断：\(SSHConnectionManager.describeTransportError(error))\(noOutputHint())"
+    }
+
     private func exitCodeFromError(_ error: Error) -> Int? {
         if let failed = error as? SSHClient.CommandFailed {
             return failed.exitCode
@@ -424,20 +483,34 @@ public final class SSHShellSession: TerminalDataSource {
         return body()
     }
 
-    /// 收尾（只跑一次）：关输出流，在主线程调 onExit。
+    /// 收尾（只跑一次）：关输出流，在主线程调 onExit（带断开原因）。
     /// runShell 的两条路（成功返回 / 失败返回）互斥，onExitCalled 再守一道。
-    private func finish(exitCode: Int?) {
+    /// 原因优先级：显式传入 / pump 记下的流错误 > 退出码推导 >
+    /// 传输层断开 > 零输出秒退。用户主动 close() 不报原因。
+    private func finish(exitCode: Int?, reason: String? = nil) {
         finishStream()
         signalClose()
-        let shouldCall: Bool = locked {
-            if onExitCalled { return false }
+        let (shouldCall, finalReason): (Bool, String?) = locked {
+            if onExitCalled { return (false, nil) }
             onExitCalled = true
-            return true
+            if closed { return (true, nil) }
+            if let reason { return (true, reason) }
+            if let disconnectReason { return (true, disconnectReason) }
+            if let exitCode, exitCode != 0 {
+                return (true, "远端 shell 已退出（退出码 \(exitCode)）")
+            }
+            if transportDropped && exitCode == nil {
+                return (true, "网络连接已断开\(receivedAnyOutput ? "" : "，且没有任何输出")")
+            }
+            if !receivedAnyOutput {
+                return (true, "远端 shell 刚启动就结束了，没有任何输出——可能是登录 shell 配置出错、账号被限制或服务器主动断开")
+            }
+            return (true, nil)
         }
         guard shouldCall else { return }
         if let handler = onExit {
             Task { @MainActor in
-                handler(exitCode)
+                handler(exitCode, finalReason)
             }
         }
     }

@@ -174,6 +174,10 @@ struct TerminalPageView: View {
     @State private var sessionID = UUID()
     @State private var liveTitle: String
     @State private var disconnected = false
+    /// 断开原因（中文小字显示在横幅第二行）：认证失败 / shell 秒退 /
+    /// 通道被关 / 网络中断等。以前横幅只有「已断开」三字，原因在
+    /// SSHShellSession 的 pump 里被吞、onExit 只传退出码。
+    @State private var disconnectReason: String?
 
     @State private var pendingHostKey: (fingerprint: String, keyString: String)?
     @State private var pendingMismatch: (oldFingerprint: String, newFingerprint: String, newKeyString: String)?
@@ -291,6 +295,7 @@ struct TerminalPageView: View {
                     settings: settings,
                     bridge: bridge,
                     disconnected: $disconnected,
+                    disconnectReason: $disconnectReason,
                     liveTitle: $liveTitle,
                     recorder: recorder,
                     healthMonitor: healthMonitor,
@@ -829,15 +834,26 @@ struct TerminalPageView: View {
     // MARK: - 断线横条
 
     private var disconnectedBanner: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
             Image(systemName: "wifi.slash")
                 .foregroundStyle(Color.mistWarning)
-            Text("已断开")
-                .foregroundColor(.white)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("已断开")
+                    .foregroundColor(.white)
+                if let disconnectReason, !disconnectReason.isEmpty {
+                    Text(disconnectReason)
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.75))
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
             Spacer()
             if isLocal {
                 Button("重启") {
                     disconnected = false
+                    disconnectReason = nil
                     onRestart?()
                 }
                 .foregroundStyle(Color.mistAccent)
@@ -969,6 +985,7 @@ struct TerminalPageView: View {
                 // 换数据源：用 .id() 重建 SwiftTermView（新 Coordinator、新 pump）。
                 sessionID = UUID()
                 disconnected = false
+                disconnectReason = nil
             } catch let error as SSHConnectionError {
                 switch error {
                 case .unknownHostKey(let fingerprint, let keyString):
@@ -981,9 +998,16 @@ struct TerminalPageView: View {
                     // (第 7 轮 R7-X1) SSHConnectionError 有 9 个 case，
                     // 只列 2 个、无 default 的 switch 编不过；其他错误
                     // 与通用 catch 同款处理。
+                    // 原因同时写进横幅：本页挂了多个 alert，SwiftUI
+                    // 同一时刻只呈现一个，重连失败弹框可能被吞，
+                    // 横幅是保底可见的那一份。
+                    disconnectReason = error.localizedDescription
+                    disconnected = true
                     reconnectError = error.localizedDescription
                 }
             } catch {
+                disconnectReason = error.localizedDescription
+                disconnected = true
                 reconnectError = error.localizedDescription
             }
         }
@@ -1158,6 +1182,7 @@ private struct SwiftTermView: UIViewRepresentable {
     let settings: AppSettings
     let bridge: TerminalBridge
     var disconnected: Binding<Bool>
+    var disconnectReason: Binding<String?>
     var liveTitle: Binding<String>
     /// v3：录制器（后台 pump 分叉喂输出字节）与健康监测（按键/输出时刷新空闲计时）。
     var recorder: TerminalRecorder?
@@ -1173,6 +1198,7 @@ private struct SwiftTermView: UIViewRepresentable {
             settings: settings,
             bridge: bridge,
             disconnected: disconnected,
+            disconnectReason: disconnectReason,
             liveTitle: liveTitle,
             recorder: recorder,
             healthMonitor: healthMonitor,
@@ -1360,6 +1386,7 @@ private final class TerminalCoordinator: NSObject, TerminalViewDelegate, UIGestu
     private let settings: AppSettings
     private let bridge: TerminalBridge
     private var disconnected: Binding<Bool>
+    private var disconnectReason: Binding<String?>
     private var liveTitle: Binding<String>
     /// v3：录制器与健康监测（SwiftTermView 传进来，可空）。
     private let recorder: TerminalRecorder?
@@ -1399,6 +1426,7 @@ private final class TerminalCoordinator: NSObject, TerminalViewDelegate, UIGestu
         settings: AppSettings,
         bridge: TerminalBridge,
         disconnected: Binding<Bool>,
+        disconnectReason: Binding<String?>,
         liveTitle: Binding<String>,
         recorder: TerminalRecorder? = nil,
         healthMonitor: ConnectionHealthMonitor? = nil,
@@ -1409,6 +1437,7 @@ private final class TerminalCoordinator: NSObject, TerminalViewDelegate, UIGestu
         self.settings = settings
         self.bridge = bridge
         self.disconnected = disconnected
+        self.disconnectReason = disconnectReason
         self.liveTitle = liveTitle
         self.recorder = recorder
         self.healthMonitor = healthMonitor
@@ -1437,10 +1466,19 @@ private final class TerminalCoordinator: NSObject, TerminalViewDelegate, UIGestu
             sender.feed(byteArray: bytes)
         }
         self.coalescer = coalescer
-        // onExit 回调在主队列；里面不调 send，只翻断线状态。
-        dataSource.onExit = { [weak self] _ in
+        // onExit 回调在主队列；里面不调 send，只翻断线状态并带上原因。
+        dataSource.onExit = { [weak self] exitCode, reason in
             DispatchQueue.main.async {
-                self?.disconnected.wrappedValue = true
+                guard let self else { return }
+                if let reason, !reason.isEmpty {
+                    self.disconnectReason.wrappedValue = reason
+                } else if let exitCode, exitCode != 0 {
+                    self.disconnectReason.wrappedValue = "远端 shell 已退出（退出码 \(exitCode)）"
+                } else {
+                    // 正常退出：清掉上一次的旧原因，别串到这次横幅上。
+                    self.disconnectReason.wrappedValue = nil
+                }
+                self.disconnected.wrappedValue = true
             }
         }
         // v3：输出分叉——主路仍走 OutputCoalescer 按帧合并喂终端；

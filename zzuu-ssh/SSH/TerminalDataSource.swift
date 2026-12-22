@@ -17,8 +17,11 @@ public protocol TerminalDataSource: AnyObject {
     /// 远端 / 本地输出的字节流（单次迭代）。
     var output: AsyncStream<Data> { get }
 
-    /// shell 退出时回调（exit code；拿不到时为 nil）。只调用一次。
-    var onExit: ((Int?) -> Void)? { get set }
+    /// shell 退出 / 连接断开时回调（exit code，拿不到时为 nil；
+    /// 断开原因中文文案，正常退出且无异常时为 nil）。只调用一次。
+    /// 原因必须随回调一起给：以前只传退出码，认证后通道被关、shell
+    /// 秒退、网络中断全被终端页显示成光秃秃的「已断开」，无从诊断。
+    var onExit: ((Int?, String?) -> Void)? { get set }
 
     /// 向 shell 的 stdin 写原始字节（按键、粘贴等都走这里）。
     func send(_ data: Data)
