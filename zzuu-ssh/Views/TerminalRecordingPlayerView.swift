@@ -94,7 +94,7 @@ struct TerminalRecordingPlayerView: View {
                         ScrollView {
                             Text(displayedText)
                                 .font(.system(size: 13, design: .monospaced))
-                                .foregroundStyle(Color.mistOnAccent)
+                                .foregroundStyle(Color.white)  // 正文在固定深底上，不能用 mistOnAccent（深色模式下是近黑）
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(12)
                                 .id("end")

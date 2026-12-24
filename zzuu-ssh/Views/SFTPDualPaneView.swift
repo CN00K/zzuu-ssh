@@ -142,7 +142,9 @@ struct LocalFilesPaneView: View {
                 importError = error.localizedDescription
             }
         }
-        .alert("删除本地文件", isPresented: Binding(
+        // (审计 M8) 文件/文件夹文案区分：删文件夹是连里面全部内容一起删
+        //（removeItem 递归），确认框必须明说，不能只写“删除本地文件”。
+        .alert(deletingEntry?.isDirectory == true ? "删除本地文件夹" : "删除本地文件", isPresented: Binding(
             get: { deletingEntry != nil },
             set: { if !$0 { deletingEntry = nil } }
         )) {
@@ -155,7 +157,9 @@ struct LocalFilesPaneView: View {
             Button("取消", role: .cancel) { deletingEntry = nil }
         } message: {
             if let entry = deletingEntry {
-                Text("确定删除本地文件“\(entry.name)”吗？此操作不可恢复。")
+                Text(entry.isDirectory
+                    ? "确定删除本地文件夹“\(entry.name)”及其全部内容吗？此操作不可恢复。"
+                    : "确定删除本地文件“\(entry.name)”吗？此操作不可恢复。")
             }
         }
         .alert("导入失败", isPresented: Binding(
@@ -231,7 +235,7 @@ struct LocalFilesPaneView: View {
                     .lineLimit(1)
                 HStack(spacing: 8) {
                     if !entry.isDirectory, let size = entry.size {
-                        Text(Self.byteFormatter.string(fromByteCount: Int64(size)))
+                        Text(Self.byteFormatter.string(fromByteCount: Int64(clamping: size)))
                     }
                     if let mtime = entry.mtime {
                         Text(Self.dateFormatter.string(from: mtime))

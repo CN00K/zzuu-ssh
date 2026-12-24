@@ -46,14 +46,19 @@
 //  throws `ish_busy`. Lifecycle methods may be called from any queue;
 //  dispatchLifecycle bounces to the main queue first.
 //
-//  LOGS: the guest's PTY output arrives via ISHKernel.outputCallback
-//  (batched per burst, main queue); it is decoded lossy-UTF-8, split
-//  into lines and kept in a 100-entry ring ({seq, line, stream}).
-//  Partial lines (a burst ending mid-line) are logged as-is; a
-//  terminal session that needs a proper byte stream should use
-//  ISHSession's per-session output handler instead (the old
-//  ptyOutputSink raw-byte sink served dsh-go's loopback service and
-//  is removed with it).
+//  LOGS: lifecycle/system events only, kept in a 100-entry ring
+//  ({seq, line, stream}), each line truncated to 1024 chars.
+//  (第 8 轮审计 R8-01) Guest PTY output (stdout) is NOT collected:
+//  it used to arrive via ISHKernel.outputCallback, be decoded and
+//  split into lines on the main queue and pushed through the ring
+//  — every terminal byte paid main-thread decode/split/append, a
+//  `cat` of a big file churned the ring and evicted the system
+//  events anyone might actually read, and terminal content (which
+//  can include secrets the user prints) sat in a log buffer nobody
+//  reads. The outputCallback is now left nil (the kernel checks
+//  for nil before fanning out), so per-session handlers are the
+//  only output path. Trade-off: PID 1 / supervisor output, which
+//  had no session and only reached this ring, is no longer logged.
 
 import Foundation
 
@@ -120,17 +125,10 @@ public final class ISHRuntime: NSObject {
 
   override init() {
     super.init()
-    // Guest PTY output -> log ring. The callback is invoked on the main
-    // queue (batched per burst); dispatch defensively anyway.
-    kernel.outputCallback = { [weak self] data in
-      DispatchQueue.main.async {
-        guard let self else { return }
-        let text = String(decoding: data, as: UTF8.self)
-        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-          self.log(String(line), stream: "stdout")
-        }
-      }
-    }
+    // (R8-01) Deliberately do NOT set kernel.outputCallback: guest
+    // stdout must not enter the log ring (see LOGS note at top).
+    // Leaving it nil also stops the kernel fanning every session
+    // batch out to a second main-queue consumer.
   }
 
   // MARK: - Public API
@@ -330,25 +328,33 @@ public final class ISHRuntime: NSObject {
 
   // MARK: - Logs
 
+  /// Log-ring caps (R8-01): at most 100 entries, each line at most
+  /// 1024 chars — a single huge system line (e.g. an error embedding
+  /// a long path list) must not blow up the ring's memory either.
+  private static let maxLogEntries = 100
+  private static let maxLogLineChars = 1024
+
   private func log(_ line: String, stream: String = "system") {
+    // (R8-01) stdout never enters the ring, even if a future caller
+    // tries: terminal content is not lifecycle logging.
+    guard stream != "stdout" else { return }
     // All channel state is main-queue owned; the rootfs progress
     // closure is documented main-queue, but never trust a callback.
     if !Thread.isMainThread {
       DispatchQueue.main.async { [weak self] in self?.log(line, stream: stream) }
       return
     }
+    let capped = line.count > Self.maxLogLineChars
+      ? String(line.prefix(Self.maxLogLineChars)) + "…（已截断）"
+      : line
     logSequence += 1
-    let entry: [String: Any] = ["seq": logSequence, "line": line, "stream": stream]
+    let entry: [String: Any] = ["seq": logSequence, "line": capped, "stream": stream]
     logs.append(entry)
     onLogEntry?(entry)
-    if logs.count > 100 { logs.removeFirst() }
-    // (第 6 轮审计 I-09) 终端输出（stream == "stdout"）不再逐行 NSLog：
-    // 全部终端输出都经日志环 + 逐行 NSLog，cat 大文件时主线程被上万次
-    // NSLog 拖慢，且无人读这个环。日志环本身不动（100 条封顶，append
-    // 成本远低于 NSLog）；系统级事件（stream == "system"）照常 NSLog。
-    if stream != "stdout" {
-        NSLog("ish: %@", line)
+    if logs.count > Self.maxLogEntries {
+      logs.removeFirst(logs.count - Self.maxLogEntries)
     }
+    NSLog("ish: %@", capped)
   }
 
   // MARK: - Boot

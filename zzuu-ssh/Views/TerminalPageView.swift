@@ -570,7 +570,9 @@ struct TerminalPageView: View {
                     // 裸 Color.blue 改主题 token，与主题统一）。
                     if server?.styleName == "testing" {
                         Circle()
-                            .fill(Color.mistAccent)
+                            // 顶栏固定深底：用深底专用 token（第 9 轮 H02），
+                            // mistAccent 浅色值是石墨黑，深底上看不见。
+                            .fill(Color.mistAccentOnDark)
                             .frame(width: 8, height: 8)
                             .accessibilityLabel("测试环境")
                     }
@@ -587,7 +589,7 @@ struct TerminalPageView: View {
                 toggleRecording()
             } label: {
                 Image(systemName: isRecording ? "record.circle.fill" : "record.circle")
-                    .foregroundStyle(isRecording ? Color.mistDanger : Color.white.opacity(0.8))
+                    .foregroundStyle(isRecording ? Color.mistDangerOnDark : Color.white.opacity(0.8))
             }
             .accessibilityLabel(isRecording ? "停止录制" : "开始录制终端会话")
             // F8 录制列表。
@@ -646,12 +648,12 @@ struct TerminalPageView: View {
                     disconnected = false
                     onRestart?()
                 }
-                .foregroundStyle(Color.mistAccent)
+                .foregroundStyle(Color.mistAccentOnDark)
                 Button("停止") { disconnectAndClose() }
-                    .foregroundStyle(Color.mistDanger)
+                    .foregroundStyle(Color.mistDangerOnDark)
             } else {
                 Button("断开") { disconnectAndClose() }
-                    .foregroundStyle(Color.mistDanger)
+                    .foregroundStyle(Color.mistDangerOnDark)
             }
         }
         .padding(.horizontal, 12)
@@ -673,7 +675,10 @@ struct TerminalPageView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         // 第 5 轮 U-21：裸 Color.red 改语义色 token。
-        .background(Color.mistDanger.opacity(0.85))
+        // (第 9 轮 M01) 当底必须用 mistDestructiveBackground：mistDanger
+        // 深色值是提亮浅红，白字压上去对比度不够；再叠 0.85 透明度
+        // 还会透出下层主题色。实色深红底白字两种外观都可读。
+        .background(Color.mistDestructiveBackground)
         .accessibilityLabel("生产环境")
     }
 
@@ -693,7 +698,7 @@ struct TerminalPageView: View {
     private func healthBanner(text: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "wifi.exclamationmark")
-                .foregroundStyle(Color.mistWarning)
+                .foregroundStyle(Color.mistWarningOnDark)
             Text(text)
                 .font(.caption)
                 .foregroundColor(.white)
@@ -712,7 +717,7 @@ struct TerminalPageView: View {
     private func mirrorBanner(targetCount: Int) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "rectangle.on.rectangle")
-                .foregroundStyle(Color.mistWarning)
+                .foregroundStyle(Color.mistWarningOnDark)
             Text("镜像输入已开启：输入会同时发到另外 \(targetCount) 个会话")
                 .font(.caption)
                 .foregroundColor(.white)
@@ -722,7 +727,7 @@ struct TerminalPageView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         // 第 5 轮 U-01：同健康横条，警告淡色底下垫固定深底。
-        .background(Color.mistWarning.opacity(0.15))
+        .background(Color.mistWarningOnDark.opacity(0.15))
         .background(Color.terminalBackground)
         .accessibilityLabel("镜像输入已开启，输入会同时发到另外 \(targetCount) 个会话")
     }
@@ -757,13 +762,13 @@ struct TerminalPageView: View {
                 copySelectionAnonymized(text)
                 selectionCopied = true
             }
-            .foregroundStyle(Color.mistAccent)
+            .foregroundStyle(Color.mistAccentOnDark)
             Button("搜索") {
                 searchQuery = text
                 showSearchBar = true
                 runSearch(forward: true)
             }
-            .foregroundStyle(Color.mistAccent)
+            .foregroundStyle(Color.mistAccentOnDark)
             // U5：选区像文件路径（/… 或 ~/…）时给“预览”入口；
             // 像网址时给“打开网页”入口。长按选词是 SwiftTerm 内置的
             //（0.7s 长按出选词），这里复用选区，不另加手势抢长按。
@@ -772,13 +777,13 @@ struct TerminalPageView: View {
                     bridge.selectionText = nil
                     previewPath = path
                 }
-                .foregroundStyle(Color.mistAccent)
+                .foregroundStyle(Color.mistAccentOnDark)
             } else if let url = Self.urlFromSelection(text) {
                 Button("打开网页") {
                     bridge.selectionText = nil
                     previewURL = url
                 }
-                .foregroundStyle(Color.mistAccent)
+                .foregroundStyle(Color.mistAccentOnDark)
             }
             Button {
                 bridge.selectionText = nil
@@ -836,7 +841,7 @@ struct TerminalPageView: View {
     private var disconnectedBanner: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "wifi.slash")
-                .foregroundStyle(Color.mistWarning)
+                .foregroundStyle(Color.mistWarningOnDark)
             VStack(alignment: .leading, spacing: 2) {
                 Text("已断开")
                     .foregroundColor(.white)
@@ -856,10 +861,10 @@ struct TerminalPageView: View {
                     disconnectReason = nil
                     onRestart?()
                 }
-                .foregroundStyle(Color.mistAccent)
+                .foregroundStyle(Color.mistAccentOnDark)
             } else {
                 Button("重连") { reconnect() }
-                    .foregroundStyle(Color.mistAccent)
+                    .foregroundStyle(Color.mistAccentOnDark)
             }
         }
         .padding(.horizontal, 12)
@@ -1143,9 +1148,17 @@ private struct SessionSwitcherSheet: View {
 /// cat 大文件这种输出洪峰只会攒批、不会逐字节重绘。
 /// 注意：这只管输出；输入走 delegate send 回调，立即发送，不经过这里。
 private final class OutputCoalescer: @unchecked Sendable {
+    /// (第 10 轮 H04) pending 字节上限 256KB：主线程忙时 flush 跟不上
+    /// 输出洪峰，pending 以前无上限攒，cat 大文件能攒到几十 MB，
+    /// flush 时一次性喂给终端还会长时间占主线程。超限丢最旧字节
+    /// （保留最新输出），flush 时在批首插一行截断标记明说丢过。
+    private static let maxPendingBytes = 262_144
+    private static let truncationMarker = Data("\r\n…（输出过快，已截断部分内容）\r\n".utf8)
+
     private let lock = NSLock()
     private var pending = Data()
     private var flushScheduled = false
+    private var truncatedSinceFlush = false
     private let feed: (ArraySlice<UInt8>) -> Void
 
     init(feed: @escaping (ArraySlice<UInt8>) -> Void) {
@@ -1155,6 +1168,10 @@ private final class OutputCoalescer: @unchecked Sendable {
     func append(_ data: Data) {
         lock.lock()
         pending.append(data)
+        if pending.count > Self.maxPendingBytes {
+            pending.removeFirst(pending.count - Self.maxPendingBytes)
+            truncatedSinceFlush = true
+        }
         let shouldSchedule = !flushScheduled
         flushScheduled = true
         lock.unlock()
@@ -1164,11 +1181,16 @@ private final class OutputCoalescer: @unchecked Sendable {
 
     private func flush() {
         lock.lock()
-        let batch = pending
+        var batch = pending
         pending.removeAll(keepingCapacity: true)
         flushScheduled = false
+        let truncated = truncatedSinceFlush
+        truncatedSinceFlush = false
         lock.unlock()
         guard !batch.isEmpty else { return }
+        if truncated {
+            batch = Self.truncationMarker + batch
+        }
         feed(ArraySlice([UInt8](batch)))
     }
 }
@@ -1322,7 +1344,12 @@ private final class CustomAccessoryBar: UIInputView {
     private func makeButton(for key: AccessoryKey) -> UIButton {
         let button = UIButton(type: .system)
         var config = UIButton.Configuration.filled()
-        config.baseForegroundColor = .white
+        // (第 9 轮 H04) 粘滞高亮是银白底，前景必须反转成近黑：
+        // 以前恒白字，深色模式下银白底白字完全看不见；浅色模式下
+        // 高亮底又是石墨黑、与栏底几乎同色，粘滞状态看不出来。
+        config.baseForegroundColor = isStickyHighlighted(for: key)
+            ? UIColor(Color(hex: 0x111113))
+            : .white
         config.background.backgroundColor = stickyHighlight(for: key)
         config.background.cornerRadius = 8
         config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
@@ -1363,13 +1390,21 @@ private final class CustomAccessoryBar: UIInputView {
         return button
     }
 
-    private func stickyHighlight(for key: AccessoryKey) -> UIColor {
+    private func isStickyHighlighted(for key: AccessoryKey) -> Bool {
         switch key {
         case .ctrl where ctrlSticky, .alt where altSticky:
-            return UIColor(Color.mistAccent)
+            return true
         default:
-            return UIColor.white.withAlphaComponent(0.08)
+            return false
         }
+    }
+
+    private func stickyHighlight(for key: AccessoryKey) -> UIColor {
+        // 扩展栏底色固定深色，高亮用固定银白（mistAccentOnDark），
+        // 不随系统外观翻转；前景在 makeButton 里配近黑。
+        isStickyHighlighted(for: key)
+            ? UIColor(Color.mistAccentOnDark)
+            : UIColor.white.withAlphaComponent(0.08)
     }
 }
 

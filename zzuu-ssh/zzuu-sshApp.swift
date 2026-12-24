@@ -74,9 +74,41 @@ struct zzuu_sshApp: App {
                     if url.isFileURL {
                         let scoped = url.startAccessingSecurityScopedResource()
                         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                        if let data = try? Data(contentsOf: url), data.count <= 1_048_576 {
+                        // (第 7/10 轮 M08) 以前 try? 吞错 + 读完才查大小：
+                        // 打不开 / 超限都静默无反馈，用户以为 App 没反应；
+                        // 且超大文件先整读进内存才发现超限。改：先查大小
+                        // 再读，失败经 DeepLinkStore 中转错误文案到列表页
+                        // 弹框（App 入口没有视图层）。
+                        let fileName = url.lastPathComponent
+                        do {
+                            let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                            if values.isRegularFile == false {
+                                DeepLinkStore.shared.reportFileOpenError(
+                                    "无法导入「\(fileName)」：这不是一个普通文件。")
+                                return
+                            }
+                            if let fileSize = values.fileSize, fileSize > 1_048_576 {
+                                DeepLinkStore.shared.reportFileOpenError(
+                                    "无法导入「\(fileName)」：文件过大（超过 1 MB），私钥文件通常只有几 KB，请确认选对了文件。")
+                                return
+                            }
+                            let data = try Data(contentsOf: url)
+                            // 大小查不到时（fileSize 为 nil）读后仍兜底核一遍。
+                            guard data.count <= 1_048_576 else {
+                                DeepLinkStore.shared.reportFileOpenError(
+                                    "无法导入「\(fileName)」：文件过大（超过 1 MB），私钥文件通常只有几 KB，请确认选对了文件。")
+                                return
+                            }
+                            guard !data.isEmpty else {
+                                DeepLinkStore.shared.reportFileOpenError(
+                                    "无法导入「\(fileName)」：文件是空的。")
+                                return
+                            }
                             DeepLinkStore.shared.pendingPrivateKeyImport =
-                                PendingPrivateKeyImport(data: data, fileName: url.lastPathComponent)
+                                PendingPrivateKeyImport(data: data, fileName: fileName)
+                        } catch {
+                            DeepLinkStore.shared.reportFileOpenError(
+                                "无法打开「\(fileName)」：\(error.localizedDescription)")
                         }
                         return
                     }

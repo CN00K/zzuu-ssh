@@ -39,11 +39,15 @@ final class KeychainStore {
         try write(pem, account: "privatekey:\(serverID.uuidString)")
     }
 
-    /// 删掉该服务器的密码与私钥（删服务器时由 ServerStore 调用）；
-    /// 本来就不存在时不报错
-    func deleteSecrets(for serverID: UUID) {
-        delete(account: "password:\(serverID.uuidString)")
-        delete(account: "privatekey:\(serverID.uuidString)")
+    /// 删掉该服务器的密码与私钥（删服务器时由 ServerStore 调用）。
+    /// （第 6 轮 M3）返回是否删净：本来就不存在（errSecItemNotFound）
+    /// 算成功；任一真失败（锁着、权限等）返回 false，调用方据此保留
+    /// 孤儿标记、下次再清，不要清标记后把凭据永久留在 Keychain。
+    @discardableResult
+    func deleteSecrets(for serverID: UUID) -> Bool {
+        let passwordDeleted = delete(account: "password:\(serverID.uuidString)")
+        let privateKeyDeleted = delete(account: "privatekey:\(serverID.uuidString)")
+        return passwordDeleted && privateKeyDeleted
     }
 
     // MARK: - v2 F1：App 内生成的密钥（按密钥 id 存，与按服务器 id 存的登录私钥分开）
@@ -58,14 +62,16 @@ final class KeychainStore {
         try write(pem, account: "generatedkey:\(keyID.uuidString)")
     }
 
-    /// 删一把 App 内生成的密钥的私钥（删密钥时由 GeneratedKeyStore 调用）；
-    /// 本来就不存在时不报错。
-    func deleteGeneratedPrivateKey(for keyID: UUID) {
+    /// 删一把 App 内生成的密钥的私钥（删密钥时由 GeneratedKeyStore 调用）。
+    /// （第 6 轮 M3）返回是否删净，notFound 算成功；失败时调用方应保留
+    /// 元数据，否则私钥成无主孤儿、再也找不到删。
+    @discardableResult
+    func deleteGeneratedPrivateKey(for keyID: UUID) -> Bool {
         delete(account: "generatedkey:\(keyID.uuidString)")
     }
 
     /// 设备重启后首次解锁前 Keychain 是否拒绝读取（第 8 轮 L-01）：
-    /// kSecAttrAccessibleAfterFirstUnlock 下，read 失败分不清“没存过”
+    /// kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly 下，read 失败分不清“没存过”
     /// 还是“锁着”，凭据明明存在却读不到。密码与私钥两个 account 都探：
     /// 任一报 errSecInteractionNotAllowed 即锁着（只用密码登录的服务器
     /// 没有私钥条目，单探密码会漏私钥登录的；反之亦然）。
@@ -107,10 +113,18 @@ final class KeychainStore {
     }
 
     private func write(_ value: String, account: String) throws {
-        guard let data = value.data(using: .utf8) else { return }
+        // 编码失败不能静默当成功（调用方会以为凭据已存）。
+        guard let data = value.data(using: .utf8) else {
+            throw KeychainError.operationFailed(errSecParam)
+        }
         // 第 3 轮审计 N-01：SecItemUpdate 改不了 accessibility（文档限制，
         // 各版本行为不一），只把 kSecAttrAccessible 放进 Add 路径；
-        // Update 只改值。反正全仓库都用同一档 accessibility，行为不变。
+        // Update 只改值。
+        // （M1）新写入改 AfterFirstUnlockThisDeviceOnly：解锁时机与原档
+        // 相同（首次解锁后可读，后台/小组件不受影响），差别只是不随
+        // 加密备份迁移到新设备。存量条目仍是旧档、Update 改值照常生效
+        //（只是档位不升级），未做 delete+re-add 存量迁移——那中间有
+        // 删了加不回、丢凭据的窗口，待拍板后再做。
         let updateAttributes: [String: Any] = [
             kSecValueData as String: data,
         ]
@@ -119,7 +133,7 @@ final class KeychainStore {
         if status == errSecItemNotFound {
             var query = baseQuery(account: account)
             query[kSecValueData as String] = data
-            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             status = SecItemAdd(query as CFDictionary, nil)
         }
         // 第 4 轮审计 C-15：Update→Add 不是原子的。两路并发写同一
@@ -134,7 +148,9 @@ final class KeychainStore {
         }
     }
 
-    private func delete(account: String) {
-        SecItemDelete(baseQuery(account: account) as CFDictionary)
+    /// （第 6 轮 M3）删净返回 true：成功或本来就不存在都算删净。
+    private func delete(account: String) -> Bool {
+        let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 }

@@ -89,7 +89,7 @@ struct TerminalContainerView: View {
                             .font(.subheadline)
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(Color.mistAccent)
+                    .foregroundStyle(Color.mistAccentOnDark)
                     .padding(.horizontal, 10)
                     .accessibilityLabel("分屏显示两个会话")
                     // v4 镜像输入入口（分屏顶栏不动，入口只放单会话顶栏；
@@ -102,7 +102,7 @@ struct TerminalContainerView: View {
                             .font(.subheadline)
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(sessionStore.mirrorEnabled ? Color.mistWarning : Color.mistAccent)
+                    .foregroundStyle(sessionStore.mirrorEnabled ? Color.mistWarningOnDark : Color.mistAccentOnDark)
                     .padding(.horizontal, 10)
                     .accessibilityLabel("镜像输入设置")
                 }
@@ -398,10 +398,10 @@ struct TerminalContainerView: View {
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "folder")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.white.opacity(0.6))
                     Text("本地终端没有 SFTP 面板")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.white.opacity(0.6))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -417,7 +417,7 @@ struct TerminalContainerView: View {
         VStack(spacing: 16) {
             Image(systemName: "wifi.slash")
                 .font(.system(size: 36))
-                .foregroundStyle(Color.mistWarning)
+                .foregroundStyle(Color.mistWarningOnDark)
             Text(session.title)
                 .font(.headline)
                 .foregroundColor(.white)
@@ -434,8 +434,8 @@ struct TerminalContainerView: View {
                     reconnect(session: session)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.mistAccent)
-                .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
+                .tint(.mistAccentOnDark)
+                .foregroundStyle(Color(hex: 0x111113))  // 固定银白底配近黑字：深底上浅色模式也不能用石墨底+白字
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -469,7 +469,7 @@ struct TerminalContainerView: View {
         VStack(spacing: 16) {
             Image(systemName: "terminal")
                 .font(.system(size: 36))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.white.opacity(0.6))
             Text("没有打开的会话")
                 .font(.headline)
                 .foregroundColor(.white)
@@ -477,8 +477,8 @@ struct TerminalContainerView: View {
                 sessionStore.isContainerPresented = false
             }
             .buttonStyle(.borderedProminent)
-            .tint(.mistAccent)
-            .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
+            .tint(.mistAccentOnDark)
+            .foregroundStyle(Color(hex: 0x111113))  // 固定银白底配近黑字：深底上浅色模式也不能用石墨底+白字
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(hex: 0x0B0B0D))

@@ -74,6 +74,11 @@ final class ServerStore {
 
     /// 磁盘库打不开、已挪走旧库重建过一次（本次启动）：列表页弹一次提示，
     /// 之前加的服务器已不在新库里；只置一次，提示关掉后清掉，不再弹。
+    /// （第 10 轮 M15）最近一次落盘失败的原因，成功落盘后清 nil。
+    /// @Observable 可观察：列表页可据此提示“改动没存住”，不再只有日志。
+    /// 只记最近一次；内存里的值还在，失败多为磁盘满/库暂时不可写。
+    var lastSaveError: String?
+
     var storeRecoveryHappened = false
     /// 极端兜底：重建新库也失败、被迫退到内存库。此时列表仍能打开，
     /// 但重启会丢数据；列表页每次出现都弹警告，直到重装修好。
@@ -133,9 +138,18 @@ final class ServerStore {
         // 所以凡是启动时还留着的候选 id，对应的临时密码都是孤儿，清掉。
         if let orphanIDString = UserDefaults.standard.string(forKey: Self.quickConnectCandidateIDKey),
            let orphanID = UUID(uuidString: orphanIDString) {
-            KeychainStore.shared.deleteSecrets(for: orphanID)
+            // （第 6 轮 M3）删净了才清孤儿标记；删除失败（多为首次解锁前
+            // Keychain 锁着）就留着标记，下次启动再清，否则临时密码成
+            // 无主孤儿永久留在 Keychain。标记格式坏了（解不出 UUID）无从
+            // 清理，直接清标记免得每次启动空转。
+            if KeychainStore.shared.deleteSecrets(for: orphanID) {
+                UserDefaults.standard.removeObject(forKey: Self.quickConnectCandidateIDKey)
+            } else {
+                NSLog("ServerStore: 快连孤儿凭据删除失败，保留标记下次启动重试。")
+            }
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.quickConnectCandidateIDKey)
         }
-        UserDefaults.standard.removeObject(forKey: Self.quickConnectCandidateIDKey)
     }
 
     /// 被挪走的旧库文件 default.store.corrupt-<时间戳>[ -wal/-shm] 里最新一套的时间戳；
@@ -407,6 +421,9 @@ final class ServerStore {
         // (第 8 轮 L-03) 同步清告警状态：否则 overThreshold 里的条目与
         // 历史记录永久残留。
         StatusAlertService.shared.removeServer(server.id)
+        // (第 6 轮 L5) 同步清活动日志：否则已删服务器的日志永久留在
+        // UserDefaults，且同 id 不会复用、永远没人再读，纯残留。
+        ActivityLogStore.shared.clear(serverID: server.id)
         // (第 11 轮 N01) 同步清跳板链：否则其他服务器链里以这台为跳板的那一跳
         // 继续存在，下次连那台服务器时 resolveChain 才抛错（兜底文案是好的，
         // 但用户得手动去设置里清链）。prune 只动 UserDefaults 里的跳板链，
@@ -566,8 +583,12 @@ final class ServerStore {
         // 下次启动丢）；记一条日志，不崩，行为不变。
         do {
             try context.save()
+            // （第 10 轮 M15）落盘成功清掉上次的失败记录。
+            lastSaveError = nil
         } catch {
             NSLog("ServerStore: 保存服务器列表失败：%@", error.localizedDescription)
+            // （第 10 轮 M15）记到可观察属性，UI 能提示，不再只有日志。
+            lastSaveError = error.localizedDescription
         }
         // 每次落盘后重写一份 JSON 备份：磁盘库再出问题，启动时能从这里恢复。
         writeBackup()

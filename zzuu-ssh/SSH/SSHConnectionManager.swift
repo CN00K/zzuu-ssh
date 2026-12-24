@@ -173,22 +173,37 @@ final class SSHUserAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @unchec
     }
 
     /// 认证耗尽时的中文诊断：试了什么、服务器开放什么。
+    /// (第 1 轮 #2) 先判“服务器没开放”再判“凭据被拒”：首次回调的
+    /// availableMethods 是 .all（NIOSSH 还没拿到服务器回复时的占位），
+    /// delegate 可能先按 .all 把私钥/密码 offer 出去，服务器随后回复
+    /// 真实可用集（可能两种都没开放）才耗尽——这时报“凭据被拒”会
+    /// 误导用户去改密码，真实原因是服务器根本没开放这两种认证。
     var failureDetail: String {
         lock.lock()
         defer { lock.unlock() }
+        if sawAvailableMethods && !serverOfferedPublicKey && !serverOfferedPassword {
+            return "服务器没有开放密码或公钥认证（可能只开放 keyboard-interactive，本软件暂不支持），凭据对不对都连不上"
+        }
+        // 手里有的凭据种类服务器一种都没开放（另一种没填）：同样是
+        // “没开放”而不是“被拒”，先于 tried 判断。
+        let keyUnusable = privateKey != nil && sawAvailableMethods && !serverOfferedPublicKey
+        let passwordUnusable = password != nil && sawAvailableMethods && !serverOfferedPassword
+        if keyUnusable && password == nil {
+            return "服务器没有开放公钥认证，导入的私钥用不上"
+        }
+        if passwordUnusable && privateKey == nil {
+            return "服务器没有开放密码认证（可能只开放 keyboard-interactive，本软件暂不支持）"
+        }
         var tried: [String] = []
         if triedPublicKey { tried.append("私钥") }
         if triedPassword { tried.append("密码") }
         if !tried.isEmpty {
             return "\(tried.joined(separator: "和"))已被服务器拒绝，请核对用户名与凭据是否属于这台服务器"
         }
-        if sawAvailableMethods && !serverOfferedPublicKey && !serverOfferedPassword {
-            return "服务器没有开放密码或公钥认证（可能只开放 keyboard-interactive，本软件暂不支持），凭据对不对都连不上"
-        }
-        if privateKey != nil && sawAvailableMethods && !serverOfferedPublicKey {
+        if keyUnusable {
             return "服务器没有开放公钥认证，导入的私钥用不上"
         }
-        if password != nil && sawAvailableMethods && !serverOfferedPassword {
+        if passwordUnusable {
             return "服务器没有开放密码认证（可能只开放 keyboard-interactive，本软件暂不支持）"
         }
         return "没有可尝试的认证方式"
@@ -211,8 +226,12 @@ final class SSHUserAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @unchec
         let offer: NIOSSHUserAuthenticationOffer?
         lock.lock()
         sawAvailableMethods = true
-        serverOfferedPublicKey = serverOfferedPublicKey || availableMethods.contains(.publicKey)
-        serverOfferedPassword = serverOfferedPassword || availableMethods.contains(.password)
+        // (第 1 轮 #2) 覆盖而不是 OR：首次回调 availableMethods 是
+        // .all 占位，OR 会把“两种都开放”永久记下来，之后服务器回复
+        // 真实可用集也改不回来，failureDetail 永远走不到“没开放”
+        // 分支。以最后一次（服务器真实回复）为准覆盖。
+        serverOfferedPublicKey = availableMethods.contains(.publicKey)
+        serverOfferedPassword = availableMethods.contains(.password)
         if let privateKey, !triedPublicKey, availableMethods.contains(.publicKey) {
             triedPublicKey = true
             offer = NIOSSHUserAuthenticationOffer(
@@ -471,10 +490,16 @@ public final class SSHConnectionManager {
     // MARK: 建连（Citadel + 跳板链）
 
     /// 一跳的 settings + 本次连接专用的两个 delegate（绝不跨连接复用）。
+    /// (第 1 轮高 #1) 带上本跳身份（name/host/port）：跳板跳的 host key /
+    /// 认证失败必须能报出是哪一跳，调用方只拿得到目标服务器的信息，
+    /// 不带身份会把跳板机的密钥误存到目标服务器名下（见 mapChainError）。
     private struct HopSettings {
         let settings: SSHClientSettings
         let hostKeyDelegate: SSHHostKeyDelegate
         let authDelegate: SSHUserAuthDelegate
+        let name: String
+        let host: String
+        let port: Int
     }
 
     private func makeSettings(for snapshot: ServerSnapshot) throws -> HopSettings {
@@ -506,7 +531,8 @@ public final class SSHConnectionManager {
         // (SHA1)，现代 OpenSSH 默认拒收 SHA1 签名，RSA 私钥连新
         // 服务器可能仍被拒——那是库的限制，密码/ed25519 不受影响。
         settings.algorithms = .all
-        return HopSettings(settings: settings, hostKeyDelegate: hostKeyDelegate, authDelegate: authDelegate)
+        return HopSettings(settings: settings, hostKeyDelegate: hostKeyDelegate, authDelegate: authDelegate,
+                           name: snapshot.name, host: snapshot.host, port: snapshot.port)
     }
 
     /// 读凭据：密码登录只读密码；私钥登录解析私钥（失败直接报清楚），
@@ -524,8 +550,14 @@ public final class SSHConnectionManager {
             if let pem = KeychainStore.shared.privateKeyPEM(for: snapshot.id) {
                 do {
                     privateKey = try OpenSSHKeyParser.parse(pem)
-                } catch let error as OpenSSHKeyError {
-                    throw SSHConnectionError.unsupportedKey(error.localizedDescription)
+                } catch {
+                    // (第 1 轮 #8) 全部解析错误都转 unsupportedKey：
+                    // 只 catch OpenSSHKeyError 时，其它错误（NIOSSH
+                    // 构造私钥抛的错等）会原样冒泡，调用方按连接失败
+                    // 显示英文原始错误，用户不知道是钥匙的问题。
+                    let reason = (error as? OpenSSHKeyError)?.localizedDescription
+                        ?? "私钥解析失败：\(error.localizedDescription)"
+                    throw SSHConnectionError.unsupportedKey(reason)
                 }
             }
             // 公钥之后再试密码（钥匙串里有密码时才有这一手）。
@@ -608,20 +640,41 @@ public final class SSHConnectionManager {
     /// host key 结论优先：握手失败时 Citadel/NIO 只给一个笼统的错误，
     /// 真正的原因（未知 / 变了 / 认证耗尽）记在 delegate 里，这里还原出来。
     /// 多跳时按跳的顺序查：先命中的 host key 结论先报。
+    ///
+    /// (第 1 轮高 #1) 跳板跳（非最后一跳）的 host key 结论不能走
+    /// unknownHostKey / hostKeyMismatch 两个 case：调用方只认目标
+    /// 服务器，会把跳板机的 key 存到目标 host:port 名下，下次直连
+    /// 目标就误报“密钥变了”，且跳板机永远确认不下来、每次都卡。
+    /// 错误 case 的关联值里还没有 host/port（加了会改调用方文件，
+    /// 不在本轮范围），manager 侧先把跳板跳降级为带身份的
+    /// connectionFailed：写明是哪台跳板机、指纹多少、请先直连它
+    /// 确认；绝不弹会误存的信任框。目标跳（最后一跳）保持原 case，
+    /// 调用方保存口径不变。待调用方能按错误里的 host/port 保存后，
+    /// 再把跳板跳也恢复成可确认的 case。
     private func mapChainError(_ error: Error, prepared: [HopSettings]) -> Error {
-        for hop in prepared {
+        for (index, hop) in prepared.enumerated() {
+            let isTarget = index == prepared.count - 1
             switch hop.hostKeyDelegate.outcome {
             case .mismatch(let fingerprint, let keyString):
-                return SSHConnectionError.hostKeyMismatch(fingerprint: fingerprint, keyString: keyString)
+                if isTarget {
+                    return SSHConnectionError.hostKeyMismatch(fingerprint: fingerprint, keyString: keyString)
+                }
+                return SSHConnectionError.connectionFailed(
+                    "跳板机「\(hop.name)」（\(hop.host):\(hop.port)）的 host key 已变化（新指纹 \(fingerprint)），已拒绝连接。请先直连该跳板机核对指纹，确认无误后再经它连接目标服务器")
             case .unknown(let fingerprint, let keyString):
-                return SSHConnectionError.unknownHostKey(fingerprint: fingerprint, keyString: keyString)
+                if isTarget {
+                    return SSHConnectionError.unknownHostKey(fingerprint: fingerprint, keyString: keyString)
+                }
+                return SSHConnectionError.connectionFailed(
+                    "跳板机「\(hop.name)」（\(hop.host):\(hop.port)）是首次连接，host key 指纹 \(fingerprint) 尚未确认。请先直连该跳板机确认指纹，再经它连接目标服务器")
             case .trusted, .notEvaluated:
                 break
             }
         }
         if error is SSHConnectionError { return error }
-        if let hop = prepared.first(where: { $0.authDelegate.exhausted }) {
-            return SSHConnectionError.authenticationFailed(hop.authDelegate.failureDetail)
+        if let (index, hop) = prepared.enumerated().first(where: { $0.element.authDelegate.exhausted }) {
+            return SSHConnectionError.authenticationFailed(
+                authFailureDetail(hop: hop, isTarget: index == prepared.count - 1))
         }
         // Citadel 认证耗尽时抛 SSHClientError.allAuthenticationOptionsFailed
         //（Errors.swift ae8562f 实读，SSHClientError 未声明 Equatable，
@@ -630,35 +683,78 @@ public final class SSHConnectionManager {
         if let clientError = error as? SSHClientError {
             switch clientError {
             case .allAuthenticationOptionsFailed:
-                let detail = prepared.first?.authDelegate.failureDetail ?? "密码或私钥不正确"
+                // 优先报真正耗尽的那一跳（可能是跳板机），没有标记时
+                // 才退回最后一跳（目标）的诊断，不再默认第一跳。
+                if let (index, hop) = prepared.enumerated().first(where: { $0.element.authDelegate.exhausted }) {
+                    return SSHConnectionError.authenticationFailed(
+                        authFailureDetail(hop: hop, isTarget: index == prepared.count - 1))
+                }
+                let detail = prepared.last?.authDelegate.failureDetail ?? "密码或私钥不正确"
                 return SSHConnectionError.authenticationFailed(detail)
             default:
                 break
             }
         }
-        return SSHConnectionError.connectionFailed(Self.describeTransportError(error))
+        return SSHConnectionError.connectionFailed(Self.describeTransportError(error, stage: .handshake))
+    }
+
+    /// 认证失败文案带跳身份：跳板跳失败时写明是哪台跳板机，
+    /// 不让用户去改目标服务器的凭据。
+    private func authFailureDetail(hop: HopSettings, isTarget: Bool) -> String {
+        let detail = hop.authDelegate.failureDetail
+        guard !isTarget else { return detail }
+        return "跳板机「\(hop.name)」（\(hop.host):\(hop.port)）：\(detail)"
+    }
+
+    /// 传输错误发生的阶段：同一类底层错误（被断开 / 超时）在不同
+    /// 阶段含义完全不同，文案必须分开（第 3 轮 M02）。
+    enum TransportErrorStage {
+        /// 建连 / 握手 / 认证阶段。
+        case handshake
+        /// 认证已通过、开 PTY/shell 通道阶段。
+        case shellStart
+        /// shell 已开、会话进行中被断。
+        case established
     }
 
     /// 把 NIO/Citadel 的英文错误翻成能看懂的中文 + 原始描述。
-    /// 只按错误文本分类（不依赖未核实的错误类型 API）：分不清就原样
-    /// 带出原始描述，至少真机截图能看出卡在哪一层，不再只剩“已断开”。
-    static func describeTransportError(_ error: Error) -> String {
-        let raw = error.localizedDescription
-        let text = ("\(error) " + raw).lowercased()
+    /// 只按错误文本分类（不依赖未核实的错误类型 API）：分不清就给
+    /// 中文兜底 + 清理过的原始描述，至少真机截图能看出卡在哪一层，
+    /// 不再只剩“已断开”或英文原文（第 10 轮 M03）。
+    static func describeTransportError(_ error: Error, stage: TransportErrorStage = .handshake) -> String {
+        let raw = cleanedRawDescription(error)
+        let text = ("\(error) " + error.localizedDescription).lowercased()
         // Citadel 握手被断：ClientHandshakeHandler.Disconnected 是个
         // 空 struct 错误，localizedDescription 会带 "unknown context
-        // at $地址" 这种无意义文本，绝不能原样甩给用户。握手阶段被
-        // 服务器断开的常见原因：算法无交集（已用 SSHAlgorithms.all
-        // 放宽）、服务器只开放 keyboard-interactive、连接被限流/封禁。
+        // at $地址" 这种无意义文本，绝不能原样甩给用户。
         if text.contains("clienthandshakehandler") || text.contains("disconnected") {
-            return "握手阶段被服务器断开：可能是服务器算法/认证方式与本软件不兼容，或连接被服务器限流，稍后重试；其他工具能连时请把这句截图反馈"
+            switch stage {
+            case .handshake:
+                // 握手阶段被服务器断开的常见原因：算法无交集（已用
+                // SSHAlgorithms.all 放宽）、服务器只开放
+                // keyboard-interactive、连接被限流/封禁。
+                return "握手阶段被服务器断开：可能是服务器算法/认证方式与本软件不兼容，或连接被服务器限流，稍后重试；其他工具能连时请把这句截图反馈"
+            case .shellStart:
+                return "shell 通道被服务器关闭（服务器可能禁止交互式 shell 或账号受限）"
+            case .established:
+                // (第 3 轮 M02) 会话中途断线不能用握手文案：算法/认证
+                // 早已协商成功，问题是网络中断或服务器主动关闭。
+                return "连接已被服务器断开（网络中断或服务器主动关闭），可重连"
+            }
         }
         if text.contains("connecttimeout") || text.contains("timed out") || text.contains("timeout") {
-            // Citadel 握手+认证有写死的 10 秒上限（ClientSession.swift
-            // ClientHandshakeHandler loginTimeout: .seconds(10)，无可配
-            // 入口，0.12.1 源码实读）：慢服务器/高延迟会在这里超时，
-            // 与 TCP 连接超时（30 秒）不是一回事，文案分开说。
-            return "等待服务器响应超时（握手与认证须在 10 秒内完成，慢服务器或网络延迟高时会超时，可重试）"
+            switch stage {
+            case .handshake:
+                // Citadel 握手+认证有写死的 10 秒上限（ClientSession.swift
+                // ClientHandshakeHandler loginTimeout: .seconds(10)，无可配
+                // 入口，0.12.1 源码实读）：慢服务器/高延迟会在这里超时，
+                // 与 TCP 连接超时（30 秒）不是一回事，文案分开说。
+                return "等待服务器响应超时（握手与认证须在 10 秒内完成，慢服务器或网络延迟高时会超时，可重试）"
+            case .shellStart:
+                return "等待服务器开启 shell 超时，可重试"
+            case .established:
+                return "等待服务器响应超时，连接可能已中断，可重连"
+            }
         }
         if text.contains("connectionrefused") || text.contains("connection refused") {
             return "服务器拒绝连接，端口可能没开或防火墙拦截（原始错误：\(raw)）"
@@ -666,14 +762,47 @@ public final class SSHConnectionManager {
         if text.contains("ioOnClosedChannel".lowercased()) || text.contains("alreadyclosed")
             || text.contains("channel closed") || text.contains("connection closed")
             || text.contains("connection reset") || text.contains("eof") {
-            return "连接被服务器关闭（原始错误：\(raw)）"
+            switch stage {
+            case .handshake:
+                return "连接被服务器关闭（原始错误：\(raw)）"
+            case .shellStart:
+                return "shell 通道被服务器关闭（原始错误：\(raw)）"
+            case .established:
+                return "连接被服务器关闭（网络中断或服务器主动关闭，原始错误：\(raw)）"
+            }
         }
         if text.contains("no route") || text.contains("host unreachable")
             || text.contains("network unreachable") || text.contains("dns")
             || text.contains("nodename") || text.contains("name or service not known") {
             return "网络或域名解析不通（原始错误：\(raw)）"
         }
-        return raw
+        // (第 10 轮 M03) 兜底也必须是中文：以前直接 return 英文原文，
+        // 用户只看到一串看不懂的英文。原始描述保留在括号里供截图定位，
+        // 但已过滤 unknown context 等无意义尾巴。
+        switch stage {
+        case .handshake:
+            return "连接出现异常，服务器未给出具体原因（原始错误：\(raw)）"
+        case .shellStart:
+            return "shell 启动出现异常，服务器未给出具体原因（原始错误：\(raw)）"
+        case .established:
+            return "连接中断，服务器未给出具体原因（原始错误：\(raw)）"
+        }
+    }
+
+    /// 清理原始错误描述（第 10 轮 M03）：去掉 "unknown context at
+    /// $地址" 这类 Swift 运行时尾巴与首尾标点；清理后为空时给
+    /// “未知错误”，不把空串或地址甩给用户。
+    private static func cleanedRawDescription(_ error: Error) -> String {
+        var raw = error.localizedDescription
+        if let range = raw.range(of: "unknown context", options: .caseInsensitive) {
+            raw = String(raw[..<range.lowerBound])
+        }
+        raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let last = raw.last, ".,;:".contains(last) {
+            raw.removeLast()
+            raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return raw.isEmpty ? "未知错误" : raw
     }
 
     /// shell 启动失败（PTY / shell 请求被拒等）：已是中文错误原样过，
@@ -684,7 +813,7 @@ public final class SSHConnectionManager {
         // shell 启动失败单独标明阶段：认证已通过、卡在 PTY/shell 请求，
         // 与“认证失败”“网络不通”是三回事，文案不能混。
         return SSHConnectionError.requestFailed(
-            "认证已通过，但 shell 启动失败（PTY/shell 请求被拒或通道被关）：\(Self.describeTransportError(error))")
+            "认证已通过，但 shell 启动失败（PTY/shell 请求被拒或通道被关）：\(Self.describeTransportError(error, stage: .shellStart))")
     }
 
     // MARK: exec（流式，不经过缓冲版 executeCommand）

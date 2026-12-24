@@ -23,7 +23,9 @@
 //  The handler is called on the main queue with each drained batch
 //  of that session's PTY bytes. Exit: `onExit` fires with the
 //  decoded exit code (ISHDecodeWaitStatus) when the guest process
-//  exits (ISHGuestExitedNotification, main queue).
+//  exits (ISHGuestExitedNotification, main queue), and the session
+//  releases itself at that point (observer/handler removed, PTY
+//  slot returned — R8-02); a later close() is a no-op.
 //
 //  Hard rules (ISHKernel.h): PID 1 never exits; close() only kills
 //  pid >= 2 (the guest process group of this session) and never
@@ -99,10 +101,24 @@ public final class ISHSession {
 
   private let kernel = ISHKernel.shared
   private var exitObserver: NSObjectProtocol?
+  /// (第 8 轮审计 R8-05) start 是否已被调用过。只看 pid == nil 挡不住
+  /// 并发二次 start：第一次还在后台等 spawn（pid 未赋值）时第二次进来，
+  /// 两个 observer 先后注册（前一个被覆盖、永远摘不掉）、两个 guest
+  /// 先后 spawn，后赋值的 pid 盖掉先的，先 spawn 的那个失去关闭路径。
+  /// 本类本就是 single-use（见文件头），start 失败也不重试同一实例，
+  /// 失败后开新 ISHSession。只在主队列读写（start 的守卫与置位都在
+  /// 第一个 MainActor.run 里，一步完成，无竞态窗口）。
+  private var startCalled = false
   /// 第 6 轮审计 I-03：start 在后台等 spawn 时，guest 若瞬间退出，通知
   /// 可能在 pid 赋值前就投递到主队列——按 pid 过滤会把它丢掉。先按
   /// 通知里的 pid 暂存，pid 赋值时再核对投递。
-  private var pendingExit: (pid: Int32, code: Int)?
+  /// (第 8 轮审计 R8-04) 以前只暂存第一条（单个可选元组）：spawn 窗口内
+  /// 若先有别的会话退出占了槽，本会话随后退出就被 `pendingExit == nil`
+  /// 守卫丢掉，onExit 永远不发。改按 pid 建字典，窗口内每条退出各存
+  /// 各的，pid 赋值时按 key 取本会话那条、其余整表丢弃。字典设上限
+  /// 防窗口内大量 guest 退出把内存撑大（超限的新条目丢弃——与旧行为
+  /// 同级降级，且 256 条远超 8 个 PTY 会话的现实退出量）。
+  private var pendingExits: [Int32: Int] = [:]
 
   public init() {
     self.id = UUID().uuidString
@@ -131,8 +147,10 @@ public final class ISHSession {
     // 才创建的，在此之前调 setPtyOutputHandler 会因查不到记录被静默丢弃
     //（ISHKernel.m：if (!record) return;），终端收不到任何输出。
     try await MainActor.run {
-      guard pid == nil else { throw ISHSessionError.alreadyStarted }
-      guard !isClosed else { throw ISHSessionError.alreadyStarted }
+      // (R8-05) startCalled 与守卫检查同在主队列一步完成：并发二次
+      // start 必有一个先置位，另一个在这里被拒，不会双 spawn。
+      guard !startCalled, pid == nil, !isClosed else { throw ISHSessionError.alreadyStarted }
+      startCalled = true
       // 退出观察者要在 spawn 之前就注册好（第 2 轮审计 #14）：guest 若瞬间退出，
       // 通知可能在 executeCommand 返回前就发出来，注册晚了会漏掉 onExit。
       // 闭包在投递时才读 self.pid（按 pid 过滤）；pid 没赋值时先暂存通知，
@@ -146,9 +164,13 @@ public final class ISHSession {
         let decoded = Int(ISHDecodeWaitStatus(Int32(code)))
         if let pid = self.pid {
           guard exitedPid.int32Value == pid else { return }
-          self.onExit?(decoded)
-        } else if self.pendingExit == nil {
-          self.pendingExit = (pid: exitedPid.int32Value, code: decoded)
+          // (R8-02) 退出即释放会话（摘 observer / 清 handler /
+          // closePtySession 归还 PTY 位），不再等调用方 close()。
+          self.releaseAfterExit(code: decoded)
+        } else if self.pendingExits[exitedPid.int32Value] != nil
+                    || self.pendingExits.count < 256 {
+          // (R8-04) 按 pid 各存各的，不再被先到的别的会话占槽。
+          self.pendingExits[exitedPid.int32Value] = decoded
         }
       }
     }
@@ -168,7 +190,7 @@ public final class ISHSession {
           NotificationCenter.default.removeObserver(observer)
           exitObserver = nil
         }
-        pendingExit = nil
+        pendingExits.removeAll()
         // 第 6 轮审计 I-02：失败也要释放 PTY 注册位，否则每次失败重试都
         // 永久占一位（上限 8），几次失败就报 sessionCapReached。
         // closePtySession 对未知 id 是 no-op；ObjC 侧三条失败路径里已有
@@ -187,7 +209,7 @@ public final class ISHSession {
           NotificationCenter.default.removeObserver(observer)
           exitObserver = nil
         }
-        pendingExit = nil
+        pendingExits.removeAll()
         kernel.closePtySession(id)
         throw ISHSessionError.alreadyStarted
       }
@@ -203,12 +225,15 @@ public final class ISHSession {
       kernel.setPtyOutputHandler({ [weak self] data in self?.onOutput?(data) }, forSession: id)
       let buffered = kernel.drainOutput(forSession: id)
       if !buffered.isEmpty { onOutput?(buffered) }
-      // 暂存的提前退出：是本会话的就投递，不是就丢掉（别的会话的退出）。
-      if let pending = pendingExit {
-        pendingExit = nil
-        if pending.pid == outPid {
-          onExit?(pending.code)
-        }
+      // (R8-04) 暂存的提前退出按 pid 取本会话那条，其余（别的会话的）
+      // 整表丢弃。(R8-02) 取到即走 releaseAfterExit 释放会话——注意这
+      // 发生在 start() 返回之前：调用方随后持有的已是已释放会话，
+      // onExit 已投递、PTY 位已归还，start() 本身仍正常返回（spawn
+      // 是成功的，只是 guest 瞬间退出了）。
+      let pendingCode = pendingExits[outPid]
+      pendingExits.removeAll()
+      if let pendingCode {
+        releaseAfterExit(code: pendingCode)
       }
     }
   }
@@ -266,6 +291,41 @@ public final class ISHSession {
       NotificationCenter.default.removeObserver(observer)
       exitObserver = nil
     }
+    pendingExits.removeAll()
+    // 显式清 output handler（closePtySession 也会清，双保险；会话
+    // 记录尚未创建时——start 还在 spawn——这一调会被内核静默丢弃，
+    // 无副作用，spawn 成功后由 start 的 isClosed 复核分支再清一次）。
+    kernel.setPtyOutputHandler(nil, forSession: id)
     kernel.closePtySession(id)
+  }
+
+  /// (第 8 轮审计 R8-02) guest 退出后的释放：以前 onExit 只通知、
+  /// 不释放，PTY 注册位（上限 8）、observer、output handler 全留着，
+  /// 直到调用方 close()/deinit——shell 里敲 exit 后若 tab 一直开着，
+  /// 位子就一直占着，敲几次 exit 开几个新 tab 就能顶到上限。
+  /// 现在退出投递时就地释放：先置 isClosed（防 onOutput/onExit 回调
+  /// 里重入 close() 双重释放，也保证 onExit 只投递一次），摘
+  /// observer，drain 最后一批缓冲输出投给 onOutput（不丢尾巴），
+  /// 再清 handler + closePtySession 归还注册位，最后才调 onExit。
+  /// 注意 closePtySession 会杀 guest 进程组：shell 退出后组内残留的
+  /// 后台任务随之被杀——与远程 SSH 断开同语义，会话已结束。
+  /// 只在主队列调（observer 投递与 start 的 pid 赋值都在主队列）。
+  /// 调用方侧（LocalTerminalManager 把 session 置 nil 等）不在本文件
+  /// 范围：manager 仍持有本实例，但它已 isClosed，send/resize 经
+  /// 内核对未知会话 no-op，close() 幂等，不会误杀新会话（id 每
+  /// 实例唯一）。
+  private func releaseAfterExit(code: Int) {
+    guard !isClosed else { return }
+    isClosed = true
+    if let observer = exitObserver {
+      NotificationCenter.default.removeObserver(observer)
+      exitObserver = nil
+    }
+    pendingExits.removeAll()
+    let buffered = kernel.drainOutput(forSession: id)
+    if !buffered.isEmpty { onOutput?(buffered) }
+    kernel.setPtyOutputHandler(nil, forSession: id)
+    kernel.closePtySession(id)
+    onExit?(code)
   }
 }

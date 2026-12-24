@@ -73,15 +73,32 @@ private final class ForwardConnection: @unchecked Sendable {
 
     let nwConnection: NWConnection
     let channel: Channel
+    /// (审计 H01) 桥关闭时回调一次：从 RunningForward 摘除本桥、
+    /// 摘除并关掉它独占的那条 SSH 连接。以前桥关了只是两端断开，
+    /// bridge 与 client 一直攒在 RunningForward 里到规则停止才清，
+    /// 长开规则 + 频繁短连接会攒出一堆闲置 SSH 连接。
+    private let onClose: ((ForwardConnection) -> Void)?
     private let lock = NSLock()
     private var closed = false
 
-    init(nwConnection: NWConnection, channel: Channel) {
+    init(
+        nwConnection: NWConnection,
+        channel: Channel,
+        onClose: ((ForwardConnection) -> Void)? = nil
+    ) {
         self.nwConnection = nwConnection
         self.channel = channel
+        self.onClose = onClose
     }
 
-    /// 关两端（幂等）：NWConnection.cancel + Channel.close。
+    var isClosed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closed
+    }
+
+    /// 关两端（幂等）：NWConnection.cancel + Channel.close，
+    /// 再回调 onClose 摘除并关 SSH 连接（只回调一次）。
     func close() {
         lock.lock()
         guard !closed else {
@@ -92,6 +109,7 @@ private final class ForwardConnection: @unchecked Sendable {
         lock.unlock()
         nwConnection.cancel()
         channel.close(promise: nil)
+        onClose?(self)
     }
 }
 
@@ -114,7 +132,11 @@ private final class ForwardToNWHandler: ChannelInboundHandler, @unchecked Sendab
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        guard let bridge else { return }
+        guard let bridge, !bridge.isClosed else {
+            // 桥还没挂上/已关：数据无处可去，关通道别让它悬着。
+            if bridge == nil { context.close(promise: nil) }
+            return
+        }
         var buffer = unwrapInboundIn(data)
         guard let bytes = buffer.readData(length: buffer.readableBytes), !bytes.isEmpty else { return }
         bridge.nwConnection.send(content: bytes, completion: .contentProcessed { [weak bridge] error in
@@ -215,6 +237,11 @@ public final class PortForwardingService {
             lastErrors[rule.id] = "本地端口无效：\(rule.localPort)"
             return
         }
+        guard (1...65_535).contains(rule.remotePort),
+              !rule.remoteHost.trimmingCharacters(in: .whitespaces).isEmpty else {
+            lastErrors[rule.id] = "远端地址或端口无效：\(rule.remoteHost):\(rule.remotePort)"
+            return
+        }
         // 只绑回环：requiredLocalEndpoint 把监听地址钉在 127.0.0.1，
         // 不对外暴露本机端口。v3 CI / 真机核对：该约束在 NWListener 上
         // 是否确实只绑回环（若无效，须换别的只绑回环写法），见任务汇报。
@@ -231,15 +258,24 @@ public final class PortForwardingService {
         running[rule.id] = forward
         runningIDs.insert(rule.id)
         lastErrors.removeValue(forKey: rule.id)
-        listener.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
+        listener.stateUpdateHandler = { [weak self, weak forward] state in
+            guard let self, let forward else { return }
             Task { @MainActor in
+                // (审计 H02) 只处理“当前这一代”监听器的状态：stop 后立刻
+                // 重启同一规则时，旧监听器的 cancelled/failed 迟到，
+                // 不能把新一代的 running 标记清掉或把新一代停掉。
+                guard self.running[rule.id] === forward else { return }
                 switch state {
                 case .failed(let error):
                     self.lastErrors[rule.id] = "监听失败：\(error.localizedDescription)"
                     self.stop(ruleID: rule.id)
                 case .cancelled:
+                    // (审计 H02) 监听器被取消（非 stop 路径）也要清干净：
+                    // 摘掉 running、关名下桥与连接，不只清 runningIDs
+                    // 留一个“不在运行表里却还占着连接”的僵尸。
+                    self.running.removeValue(forKey: rule.id)
                     self.runningIDs.remove(rule.id)
+                    forward.closeAll()
                 default:
                     break
                 }
@@ -279,6 +315,11 @@ public final class PortForwardingService {
     /// 本地来了新连接：建 SSH 连接（复用跳板链）+ 开 direct-tcpip 通道，
     /// 再把两端桥起来。失败时只关这条本地连接，不影响监听器与其他连接。
     private func startConnection(forward: RunningForward, nwConnection: NWConnection) {
+        // (审计 H02) 规则已停就别再为这条本地连接建 SSH 连接。
+        guard !forward.isClosed else {
+            nwConnection.cancel()
+            return
+        }
         let rule = forward.rule
         nwConnection.stateUpdateHandler = { [weak nwConnection] state in
             if case .failed = state { nwConnection?.cancel() }
@@ -301,8 +342,13 @@ public final class PortForwardingService {
                 // 拍快照在同一线程内完成，不跨线程读 @Model（见 SSHConnectionManager）。
                 let client = try await SSHConnectionManager.shared.citadelClient(forServerID: rule.serverID)
                 pendingClient = client
-                // 每条本地连接一条 SSH 连接：连完记下来，停规则时关。
-                forward.addClient(client)
+                // (审计 H02) 建连期间规则可能已被 stop：在途连接要守卫，
+                // 已关就立刻关掉刚建的 SSH 连接，不登记、不开通道。
+                guard forward.addClient(client) else {
+                    nwConnection.cancel()
+                    Task { try? await client.close() }
+                    return
+                }
                 let handler = ForwardToNWHandler()
                 // DirectTCPIP 的用法照 jump(to:) 内部的写法
                 //（Client.swift L221–244 实读，ae8562f）：
@@ -326,7 +372,13 @@ public final class PortForwardingService {
                     // 已核实（Citadel 0.12.1）：initialize 闭包是
                     // (Channel) -> EventLoopFuture<Void>，同步加 handler、
                     // 返回已完成的 future 即可。
-                    let b = ForwardConnection(nwConnection: nwConnection, channel: channel)
+                    // (审计 H01) onClose：桥关时从 forward 摘除本桥、
+                    // 摘除并关掉这条桥独占的 SSH 连接，不等规则停止。
+                    let b = ForwardConnection(nwConnection: nwConnection, channel: channel) { [weak forward] bridge in
+                        forward?.removeBridge(bridge)
+                        forward?.removeClient(client)
+                        Task { try? await client.close() }
+                    }
                     bridge = b
                     handler.attach(b)
                     return channel.pipeline.addHandler(handler)
@@ -336,7 +388,13 @@ public final class PortForwardingService {
                     nwConnection.cancel()
                     throw SSHConnectionError.connectionFailed("端口转发通道初始化失败。")
                 }
-                forward.addBridge(createdBridge)
+                // (审计 H02) 开通道期间规则被 stop：addBridge 拒绝登记，
+                // 关桥（onClose 会摘除并关 SSH 连接），不留孤儿桥。
+                guard forward.addBridge(createdBridge) else {
+                    createdBridge.close()
+                    nwConnection.cancel()
+                    return
+                }
                 // NW → SSH：递归收，收到就写通道；收失败/关就关桥。
                 Self.pumpNWToSSH(bridge: createdBridge)
             } catch {
@@ -345,15 +403,19 @@ public final class PortForwardingService {
                 // (第 8 轮 L-12) 通道没建起来时，刚建的 SSH 连接也要关掉并
                 // 从 forward.clients 里摘掉，否则滞留到规则停止才关；高频
                 // 失败（目标端口持续拒绝）时会攒出一堆闲置 SSH 连接。
-                // bridge 已建好时不走这里：通道已接管连接的生命周期，关桥
-                // 会连带处理，且 client 已留在 clients 里等 closeAll。
+                // bridge 已建好时不走这里：上面 bridge.close() 的 onClose
+                // 已摘除并关掉 client（审计 H01）。
                 if bridge == nil, let failedClient = pendingClient {
                     forward.removeClient(failedClient)
                     Task { try? await failedClient.close() }
                 }
                 await MainActor.run {
                     // 只记最近一次错误：监听器本身还活着，下一条连接仍可试。
-                    self.lastErrors[rule.id] = "转发失败：\(error.localizedDescription)"
+                    // 规则已停/已重启新一代时不写，免得停掉的规则还挂着错、
+                    // 或旧一代的错盖到新一代头上。
+                    if self.running[rule.id] === forward {
+                        self.lastErrors[rule.id] = "转发失败：\(error.localizedDescription)"
+                    }
                 }
                 nwConnection.cancel()
             }
@@ -363,6 +425,8 @@ public final class PortForwardingService {
     /// NWConnection → NIO Channel 的递归接收泵。
     private nonisolated static func pumpNWToSSH(bridge: ForwardConnection) {
         bridge.nwConnection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+            // 桥已关就不再往已关的通道写、也不再递归收。
+            guard !bridge.isClosed else { return }
             if let data, !data.isEmpty {
                 var buffer = ByteBufferAllocator().buffer(capacity: data.count)
                 buffer.writeBytes(data)
@@ -391,16 +455,28 @@ private final class RunningForward {
     private let lock = NSLock()
     private var clients: [Citadel.SSHClient] = []
     private var bridges: [ForwardConnection] = []
+    /// (审计 H02) 已停止标志：stop/closeAll 后在途连接登记时被拒绝，
+    /// 调用方据此关掉刚建的连接/桥，不留孤儿。
+    private var closed = false
+
+    var isClosed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closed
+    }
 
     init(rule: PortForwardRule, listener: NWListener) {
         self.rule = rule
         self.listener = listener
     }
 
-    func addClient(_ client: Citadel.SSHClient) {
+    /// 登记 SSH 连接；已停止时返回 false，调用方负责关掉它。
+    func addClient(_ client: Citadel.SSHClient) -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        guard !closed else { return false }
         clients.append(client)
+        return true
     }
 
     /// 建通道失败时摘掉刚建的 SSH 连接（第 8 轮 L-12），别等规则停止才关。
@@ -413,15 +489,27 @@ private final class RunningForward {
         clients.removeAll { $0 === client }
     }
 
-    func addBridge(_ bridge: ForwardConnection) {
+    /// 登记桥；已停止时返回 false，调用方负责关掉它。
+    func addBridge(_ bridge: ForwardConnection) -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        guard !closed else { return false }
         bridges.append(bridge)
+        return true
+    }
+
+    /// (审计 H01) 桥关闭时摘除它（按对象身份），不攒到规则停止。
+    func removeBridge(_ bridge: ForwardConnection) {
+        lock.lock()
+        defer { lock.unlock() }
+        bridges.removeAll { $0 === bridge }
     }
 
     /// 关名下所有桥与 SSH 连接（停规则时调）。
     func closeAll() {
         lock.lock()
+        // 先置 closed：在途连接随后登记会被拒绝并自关（审计 H02）。
+        closed = true
         let bridges = self.bridges
         let clients = self.clients
         self.bridges.removeAll()

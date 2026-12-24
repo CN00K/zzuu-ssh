@@ -15,8 +15,10 @@
 //     永远走不通；离线库不受影响。
 //  3. host 可能是域名：先在后台线程 DNS 解析成 IP 再查（getaddrinfo）。
 //     IP 字面量跳过 DNS。
-//  4. 归属地缓存 30 天：locationUpdatedAt 在 30 天内不重复查；查不到（离线、
-//     在线都失败）时也把 locationUpdatedAt 记成现在，避免每次打开列表都重试。
+//  4. 归属地缓存 30 天：locationUpdatedAt 在 30 天内不重复查；确实查不到
+//     （离线、在线都报无数据）时也把 locationUpdatedAt 记成现在，避免每次
+//     打开列表都重试。DNS 解析失败不算“确实查不到”（第 10 轮 M04）：
+//     断网/DNS 瞬时故障时封存 30 天，等于一次抖动一个月没归属地。
 //
 //  线程：解析 / 查库 / 联网全在后台线程（URLSession 与 getaddrinfo 本来就不占
 //  主线程；CSV 首次加载也在后台懒加载一次）。lookupIfStale 只读传入的值、
@@ -411,7 +413,17 @@ final class GeoIPService {
             inFlight.remove(serverID)
             lock.unlock()
         }
-        guard let ip = await Self.resolve(host: host) else { return .notFound }
+        // (第 10 轮 M04) DNS 解析失败按瞬时失败处理，不返回 .notFound：
+        // resolve 分不清 NXDOMAIN 与断网/DNS 抖动/5 秒超时，旧写法一律
+        // .notFound，调用方记尝试时间封存 30 天。代价：域名打错的服务器
+        // 会按 5 分钟短记忆节奏在行出现时重试（inFlight + 短记忆限流，
+        // 不会刷爆），宁可多试几次也不误封一个月。
+        guard let ip = await Self.resolve(host: host) else {
+            lock.lock()
+            transientFailedAt[serverID] = Date()
+            lock.unlock()
+            return .transientFailure
+        }
         // (第 8 轮 L-09) 两路都没查到时分清“真没数据”与“暂时失败”：
         // 只有真没数据才返回 .notFound（调用方记 30 天不再试）；限流/
         // 断网返回 .transientFailure，调用方不记尝试时间。

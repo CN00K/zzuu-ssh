@@ -130,6 +130,32 @@ enum WidgetServerCache {
         }
         return appGroupCandidates.first ?? "group.me.zzuu.zzuu-ssh"
     }
+
+    /// (第 7/10 轮 M02) 只读诊断：实际选用 App Group 的容器 URL。
+    /// appGroupID 全候选不可用时退回第一个候选（只是占位，不是真能用），
+    /// 光看 id 分不清共享区到底生效没有——容器 URL 非 nil 才算真可用。
+    /// 设置页「关于」显示用，不参与读写逻辑。
+    static var appGroupContainerURL: URL? {
+        FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: appGroupID)
+    }
+
+    /// (第 7/10 轮 M02) 只读诊断：App Group 共享区是否真可用
+    ///（主 App 与小组件能不能共用这份缓存）。
+    static var isAppGroupContainerAvailable: Bool {
+        appGroupContainerURL != nil
+    }
+
+    /// (第 7/10 轮 M02) 只读诊断一行文案：实际 appGroupID + 容器可用性。
+    /// 不可用时明说无可用组（此时 appGroupID 只是候选首项占位），
+    /// 免得拿占位 id 当已生效的组去排查小组件空状态。
+    static var appGroupDiagnosticSummary: String {
+        if isAppGroupContainerAvailable {
+            return "\(appGroupID)（容器可用）"
+        }
+        return "无可用 App Group（候选 \(appGroupID) 容器不可用，小组件共享区未生效）"
+    }
+
     /// 缓存键：全部服务器快照的 JSON 数组。
     static let cacheKey = "zzuu-ssh.widget.serverSnapshots"
     /// 小组件时间线刷新间隔（WidgetKit 预算有限，15 分钟一档；

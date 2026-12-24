@@ -205,13 +205,25 @@ final class TerminalSessionStore {
         sessions.filter { mirrorTargetIDs.contains($0.id) && $0.id != activeSessionID }
     }
 
-    /// 开 / 关镜像。打开时默认全选除当前活动外的全部已开会话
-    ///（已有手动选择时保留它）；关掉即停，不留残留（选择本身留在内存，
-    /// 下次打开恢复；不写 UserDefaults，下次启动默认关闭）。
+    /// (第 8 轮审计 R8-09) 默认镜像目标：除当前活动外的远程会话，
+    /// 不含本地 iSH 会话。镜像的典型用途是同一份输入发给多台远程
+    /// 服务器；默认把本地 shell 也选上，用户在远程敲的命令（含
+    /// 粘贴的、带 sudo/rm 的）会原样在本地 Alpine 里再执行一遍，
+    /// 多半不是本意且可能误删本地文件。本地会话仍在
+    /// mirrorCandidates 里、仍可手动勾选（toggleMirrorTarget 不拦），
+    /// 只是任何“默认/全选”路径都不自动带上它。
+    private var defaultMirrorTargetIDs: Set<UUID> {
+        Set(mirrorCandidates.filter { !$0.isLocal }.map(\.id))
+    }
+
+    /// 开 / 关镜像。打开时默认选除当前活动外的全部远程会话
+    ///（R8-09：不含本地会话；已有手动选择时保留它，手动勾过的
+    /// 本地会话不会被这里清掉）；关掉即停，不留残留（选择本身留在
+    /// 内存，下次打开恢复；不写 UserDefaults，下次启动默认关闭）。
     func setMirrorEnabled(_ enabled: Bool) {
         mirrorEnabled = enabled
         if enabled, mirrorTargetIDs.isEmpty {
-            mirrorTargetIDs = Set(mirrorCandidates.map(\.id))
+            mirrorTargetIDs = defaultMirrorTargetIDs
         }
     }
 
@@ -225,9 +237,12 @@ final class TerminalSessionStore {
         }
     }
 
-    /// 全选除当前活动外的全部已开会话。
+    /// 全选除当前活动外的全部远程会话（R8-09：与默认选择同口径，
+    /// 不自动带本地会话；要镜像到本地请手动勾选那一行。注意容器页
+    /// 按钮文案仍是“全选”，本地 tab 在场时字面不完全准确——改文案
+    /// 在 TerminalContainerView，不在本轮范围）。
     func selectAllMirrorTargets() {
-        mirrorTargetIDs = Set(mirrorCandidates.map(\.id))
+        mirrorTargetIDs = defaultMirrorTargetIDs
     }
 
     // MARK: - 重连（容器里“已断开”占位页的按钮、本地 tab 的“重启”都走这里）

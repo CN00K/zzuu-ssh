@@ -271,7 +271,14 @@ final class GeneratedKeyStore {
         }.value
         try KeychainStore.shared.saveGeneratedPrivateKeyPEM(material.privateKeyPEM, for: material.record.id)
         keys.append(material.record)
-        persist()
+        // （第 10 轮 L01）元数据落盘失败就回滚：内存里撤掉记录、Keychain
+        // 里删掉私钥并报错，不要留一把重启后找不到的孤儿私钥，
+        // 也不要让用户以为密钥已建好。
+        guard persist() else {
+            keys.removeAll { $0.id == material.record.id }
+            KeychainStore.shared.deleteGeneratedPrivateKey(for: material.record.id)
+            throw KeyGeneratorError.encodingFailed("密钥记录保存失败，请重试")
+        }
         return material.record
     }
 
@@ -300,14 +307,25 @@ final class GeneratedKeyStore {
     /// 删密钥：Keychain 里的私钥 + 元数据一起删。
     /// 注意：这不会把公钥从服务器的 authorized_keys 里撤掉，
     /// 仍需用户手动去服务器上删那一行（删除确认框里会写明）。
-    func delete(_ record: GeneratedKeyRecord) {
-        KeychainStore.shared.deleteGeneratedPrivateKey(for: record.id)
+    /// 返回是否删净。私钥没删掉（第 6 轮 M3）就不动元数据——
+    /// 元数据是找到这把私钥的唯一线索，先删元数据会让私钥成无主孤儿。
+    @discardableResult
+    func delete(_ record: GeneratedKeyRecord) -> Bool {
+        guard KeychainStore.shared.deleteGeneratedPrivateKey(for: record.id) else {
+            return false
+        }
         keys.removeAll { $0.id == record.id }
         persist()
+        return true
     }
 
-    private func persist() {
-        let data = try? JSONEncoder().encode(keys)
+    /// （第 10 轮 L01）编码失败直接返回 false、绝不写 UserDefaults：
+    /// 旧写法把 try? 的 nil 传给 set(_:forKey:)，等于删掉已存的全部
+    /// 密钥元数据。返回是否落盘成功，供 createKey 回滚判断。
+    @discardableResult
+    private func persist() -> Bool {
+        guard let data = try? JSONEncoder().encode(keys) else { return false }
         UserDefaults.standard.set(data, forKey: Self.storageKey)
+        return true
     }
 }

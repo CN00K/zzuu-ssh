@@ -81,6 +81,12 @@ public enum OpenSSHKeyError: Error, LocalizedError {
         if case .needsPassphrase = self { return true }
         return false
     }
+
+    /// UI 用：是不是口令不对（只有这一类才重新弹口令框）。
+    public var isWrongPassphrase: Bool {
+        if case .wrongPassphrase = self { return true }
+        return false
+    }
 }
 
 // MARK: - 规范化结果
@@ -169,7 +175,12 @@ public enum OpenSSHKeyParser {
             return NIOSSHPrivateKey(ed25519Key: try Curve25519.Signing.PrivateKey(rawRepresentation: seed))
         case .ecdsa(let curve, let scalar):
             let size = curveSize(curve)
-            let raw = Data(scalar.suffix(size)).leftPadded(to: size)
+            let magnitudeScalar = magnitude(scalar)
+            guard magnitudeScalar.count <= size,
+                  magnitudeScalar.contains(where: { $0 != 0 }) else {
+                throw OpenSSHKeyError.invalidKey("ECDSA 标量长度不合法")
+            }
+            let raw = magnitudeScalar.leftPadded(to: size)
             switch curve {
             case "nistp256":
                 return NIOSSHPrivateKey(p256Key: try P256.Signing.PrivateKey(rawRepresentation: raw))
@@ -311,8 +322,13 @@ extension OpenSSHKeyParser {
             var kdfReader = SSHReader(data: kdfOptions)
             let salt = try kdfReader.readData()
             let rounds = try kdfReader.readUInt32()
-            guard rounds >= 1, rounds <= 1024 else {
+            // H04：轮数上限收紧（ssh-keygen 默认 16；128 已远超常规，
+            // 再高只会把导入拖成分钟级卡死）。
+            guard rounds >= 1, rounds <= 128 else {
                 throw OpenSSHKeyError.invalidKey("bcrypt 轮数异常：\(rounds)")
+            }
+            guard (8...64).contains(salt.count) else {
+                throw OpenSSHKeyError.invalidKey("bcrypt 盐长度异常：\(salt.count)")
             }
             let keyMaterial = bcryptPBKDF(
                 password: Data(passphrase.utf8), salt: salt,
@@ -357,20 +373,34 @@ extension OpenSSHKeyParser {
         let keyType = try block.readString()
         switch keyType {
         case "ssh-ed25519":
-            _ = try block.readData()  // 公钥
+            let publicKey = try block.readData()
             let privateKey = try block.readData()
-            guard privateKey.count >= 32 else {
-                throw OpenSSHKeyError.invalidKey("ed25519 私钥段不完整")
+            // OpenSSH 私钥段应为 64 字节 seed+公钥（少数工具写 32 字节 seed）；
+            // 超长不截断，公钥对不上直接报错，避免静默换钥匙。
+            guard publicKey.count == 32,
+                  privateKey.count == 32 || privateKey.count == 64 else {
+                throw OpenSSHKeyError.invalidKey("ed25519 私钥段长度不合法")
+            }
+            let seed = Data(privateKey.prefix(32))
+            if privateKey.count == 64,
+               Data(privateKey.suffix(32)) != publicKey {
+                throw OpenSSHKeyError.invalidKey("ed25519 私钥段与公钥对不上")
+            }
+            if let derived = try? Curve25519.Signing.PrivateKey(rawRepresentation: seed),
+               derived.publicKey.rawRepresentation != publicKey {
+                throw OpenSSHKeyError.invalidKey("ed25519 私钥与公钥对不上")
             }
             let comment = (try? block.readString()) ?? ""
-            return (.ed25519(seed: Data(privateKey.prefix(32))), comment, wasEncrypted)
+            return (.ed25519(seed: seed), comment, wasEncrypted)
         case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
             let curve = String(keyType.dropFirst("ecdsa-sha2-".count))
             _ = try block.readString()  // 曲线名
             _ = try block.readData()    // 公钥点
             let scalar = try block.readData()
             let comment = (try? block.readString()) ?? ""
-            return (.ecdsa(curve: curve, scalar: magnitude(scalar)), comment, wasEncrypted)
+            return (.ecdsa(curve: curve,
+                           scalar: try validatedECDSAScalar(curve: curve, scalar: scalar)),
+                    comment, wasEncrypted)
         case "ssh-rsa":
             let n = try block.readData()
             let e = try block.readData()
@@ -505,7 +535,8 @@ extension OpenSSHKeyParser {
         guard let resolvedCurve = curve else {
             throw OpenSSHKeyError.invalidKey("SEC1 缺曲线参数且标量长度无法推断曲线")
         }
-        return .ecdsa(curve: resolvedCurve, scalar: magnitude(scalar))
+        return .ecdsa(curve: resolvedCurve,
+                      scalar: try validatedECDSAScalar(curve: resolvedCurve, scalar: scalar))
     }
 
     private static func parsePKCS1(content: Data) throws -> KeyMaterial {
@@ -513,7 +544,7 @@ extension OpenSSHKeyParser {
         guard children.count >= 9, children.prefix(9).allSatisfy({ $0.tag == 0x02 }) else {
             throw OpenSSHKeyError.invalidKey("PKCS#1 字段不完整")
         }
-        let version = children[0].content.reduce(0) { ($0 << 8) | Int($1) }
+        let version = try derInteger(children[0].content)
         guard version == 0 else {
             throw OpenSSHKeyError.unsupportedFormat("多素数 RSA（version=\(version)）")
         }
@@ -564,7 +595,17 @@ extension OpenSSHKeyParser {
         default:
             throw OpenSSHKeyError.unsupportedFormat("PBES2 加密算法 OID \(encOID)")
         }
+        // H01：CBC IV 必须是 OCTET STRING 且长度与算法块大小一致
+        //（AES 16 / DES·3DES 8），不让 CommonCrypto 读越界或静默截断。
+        guard encAlgorithm[1].tag == 0x04 else {
+            throw OpenSSHKeyError.invalidKey("PBES2 IV 不是 OCTET STRING")
+        }
         let iv = encAlgorithm[1].content
+        let expectedIVLength = symAlgorithm == .aes ? 16 : 8
+        guard iv.count == expectedIVLength else {
+            throw OpenSSHKeyError.invalidKey(
+                "PBES2 IV 长度不合法：\(iv.count)（应为 \(expectedIVLength)）")
+        }
 
         // KDF
         let kdfAlgorithm = try derChildren(params[0].content)
@@ -578,15 +619,20 @@ extension OpenSSHKeyParser {
             let kdfParams = try derChildren(kdfAlgorithm[1].content)
             guard kdfParams.count >= 2 else { throw OpenSSHKeyError.invalidKey("PBKDF2 参数不完整") }
             let salt = kdfParams[0].content
-            let iterations = derInteger(kdfParams[1].content)
-            guard iterations >= 1, iterations <= 10_000_000 else {
+            guard (1...1024).contains(salt.count) else {
+                throw OpenSSHKeyError.invalidKey("PBKDF2 盐长度异常：\(salt.count)")
+            }
+            let iterations = try derInteger(kdfParams[1].content)
+            // H04：上限收紧到 100 万（OWASP 建议量级；纯 Swift HMAC
+            // 再高导入会长时间卡死）。
+            guard iterations >= 1, iterations <= 1_000_000 else {
                 throw OpenSSHKeyError.invalidKey("PBKDF2 轮数异常：\(iterations)")
             }
             var derivedLength = keyLength
             var prf: HashKind = .sha1
             for param in kdfParams.dropFirst(2) {
                 if param.tag == 0x02 {
-                    derivedLength = derInteger(param.content)
+                    derivedLength = try derInteger(param.content)
                 } else if param.tag == 0x30 {
                     let prfAlgorithm = try derChildren(param.content)
                     if let prfFirst = prfAlgorithm.first, prfFirst.tag == 0x06 {
@@ -601,23 +647,34 @@ extension OpenSSHKeyParser {
                     }
                 }
             }
+            // H04：derivedLength 只接受 keyLength...64，不按攻击者给的
+            // 长度派生大块内存；小于 keyLength 的参数本身就不成立。
+            guard (keyLength...64).contains(derivedLength) else {
+                throw OpenSSHKeyError.invalidKey("PBKDF2 derivedLength 异常：\(derivedLength)")
+            }
             key = Data(pbkdf2(password: Data(passphrase.utf8), salt: salt,
-                              iterations: iterations, keyLength: max(derivedLength, keyLength),
+                              iterations: iterations, keyLength: derivedLength,
                               hash: prf).prefix(keyLength))
         } else if kdfOID == "1.3.6.1.4.1.11591.4.11" {  // scrypt
             let kdfParams = try derChildren(kdfAlgorithm[1].content)
             guard kdfParams.count >= 4 else { throw OpenSSHKeyError.invalidKey("scrypt 参数不完整") }
             let salt = kdfParams[0].content
-            let n = derInteger(kdfParams[1].content)
-            let r = derInteger(kdfParams[2].content)
-            let p = derInteger(kdfParams[3].content)
+            guard (1...1024).contains(salt.count) else {
+                throw OpenSSHKeyError.invalidKey("scrypt 盐长度异常：\(salt.count)")
+            }
+            let n = try derInteger(kdfParams[1].content)
+            let r = try derInteger(kdfParams[2].content)
+            let p = try derInteger(kdfParams[3].content)
             var derivedLength = keyLength
             if kdfParams.count > 4, kdfParams[4].tag == 0x02 {
-                derivedLength = derInteger(kdfParams[4].content)
+                derivedLength = try derInteger(kdfParams[4].content)
+            }
+            guard (keyLength...64).contains(derivedLength) else {
+                throw OpenSSHKeyError.invalidKey("scrypt derivedLength 异常：\(derivedLength)")
             }
             key = Data(try scrypt(password: Data(passphrase.utf8), salt: salt,
                                   n: n, r: r, p: p,
-                                  keyLength: max(derivedLength, keyLength)).prefix(keyLength))
+                                  keyLength: derivedLength).prefix(keyLength))
         } else {
             throw OpenSSHKeyError.unsupportedFormat("PBES2 KDF OID \(kdfOID)（只支持 PBKDF2 / scrypt）")
         }
@@ -718,6 +775,13 @@ extension OpenSSHKeyParser {
             default:
                 throw OpenSSHKeyError.unsupportedFormat("传统 PEM 加密算法 \(cipherName)")
             }
+            // H01：IV 长度必须与算法块大小一致（AES 16 / DES·3DES 8）；
+            // 盐取 IV 前 8 字节，IV 太短时旧代码会拿短盐派生错钥匙。
+            let expectedIVLength = algorithm == .aes ? 16 : 8
+            guard iv.count == expectedIVLength else {
+                throw OpenSSHKeyError.invalidKey(
+                    "DEK-Info IV 长度不合法：\(iv.count)（应为 \(expectedIVLength)）")
+            }
             var material = Data()
             var previous = Data()
             while material.count < keyLength {
@@ -783,15 +847,25 @@ extension OpenSSHKeyParser {
         var index = 1
         while index < lines.count {
             let line = lines[index]
-            if line.hasPrefix("Public-Lines:"), let count = Int(line.dropFirst("Public-Lines:".count).trimmingCharacters(in: .whitespaces)) {
-                let chunk = lines[(index + 1)..<min(index + 1 + count, lines.count)].joined()
-                publicBlob = Data(base64Encoded: chunk, options: .ignoreUnknownCharacters) ?? Data()
-                index += 1 + count
-                continue
-            }
-            if line.hasPrefix("Private-Lines:"), let count = Int(line.dropFirst("Private-Lines:".count).trimmingCharacters(in: .whitespaces)) {
-                let chunk = lines[(index + 1)..<min(index + 1 + count, lines.count)].joined()
-                privateBlob = Data(base64Encoded: chunk, options: .ignoreUnknownCharacters) ?? Data()
+            if line.hasPrefix("Public-Lines:") || line.hasPrefix("Private-Lines:") {
+                // H03：count 必须落在 0...剩余行数，负数/超大/非数字
+                // 直接报错；旧写法 min() 钳制会把截断文件当完整文件读，
+                // 负数还会让 index 倒退死循环。
+                let isPublic = line.hasPrefix("Public-Lines:")
+                let countText = line.dropFirst(isPublic ? "Public-Lines:".count
+                                                         : "Private-Lines:".count)
+                    .trimmingCharacters(in: .whitespaces)
+                guard let count = Int(countText),
+                      (0...(lines.count - index - 1)).contains(count) else {
+                    throw OpenSSHKeyError.invalidKey(
+                        "PPK \(isPublic ? "Public-Lines" : "Private-Lines") 行数不合法：\(countText)")
+                }
+                let chunk = lines[(index + 1)..<(index + 1 + count)].joined()
+                guard let decoded = Data(base64Encoded: chunk) else {
+                    throw OpenSSHKeyError.invalidKey(
+                        "PPK \(isPublic ? "公钥" : "私钥")段 base64 解码失败")
+                }
+                if isPublic { publicBlob = decoded } else { privateBlob = decoded }
                 index += 1 + count
                 continue
             }
@@ -808,7 +882,17 @@ extension OpenSSHKeyParser {
         }
         let encryption = fields["Encryption"] ?? "none"
         let comment = fields["Comment"] ?? ""
-        let macHex = (fields["Private-MAC"] ?? fields["Private-Hash"])?.lowercased()
+        // M03：缺 Private-MAC / Private-Hash 直接判损坏——没有 MAC 就
+        // 无法验证口令与文件完整性，旧代码会跳过校验照单全收。
+        guard let macHex = (fields["Private-MAC"] ?? fields["Private-Hash"])?.lowercased(),
+              !macHex.isEmpty else {
+            throw OpenSSHKeyError.invalidKey("PPK 缺 Private-MAC / Private-Hash，文件不完整")
+        }
+        let expectedMACLength = version == 3 ? 64 : 40
+        guard macHex.count == expectedMACLength,
+              macHex.allSatisfy({ $0.isHexDigit }) else {
+            throw OpenSSHKeyError.invalidKey("PPK MAC 格式不合法")
+        }
         let encrypted = encryption != "none"
         if encrypted {
             guard encryption == "aes256-cbc" else {
@@ -836,6 +920,9 @@ extension OpenSSHKeyParser {
                   let salt = Data(hexString: fields["Argon2-Salt"] ?? "") else {
                 throw OpenSSHKeyError.invalidKey("PPK v3 Argon2 参数不完整")
             }
+            guard (8...64).contains(salt.count) else {
+                throw OpenSSHKeyError.invalidKey("PPK v3 Argon2 盐长度异常：\(salt.count)")
+            }
             let keyMaterial = try argon2(
                 password: Data(passphrase!.utf8), salt: salt,
                 passes: passes, memoryKiB: memory, parallelism: parallelism,
@@ -849,7 +936,7 @@ extension OpenSSHKeyParser {
                                        comment: comment, publicBlob: publicBlob,
                                        privateBlob: plainPrivate),
                 hash: .sha256)
-            if let macHex, mac.hexString != macHex {
+            if mac.hexString != macHex {
                 throw OpenSSHKeyError.wrongPassphrase
             }
         } else if version == 2 {
@@ -874,7 +961,7 @@ extension OpenSSHKeyParser {
                                        comment: comment, publicBlob: publicBlob,
                                        privateBlob: plainPrivate),
                 hash: .sha1)
-            if let macHex, mac.hexString != macHex {
+            if mac.hexString != macHex {
                 if encrypted { throw OpenSSHKeyError.wrongPassphrase }
                 throw OpenSSHKeyError.invalidKey("PPK MAC 校验失败，文件可能损坏")
             }
@@ -886,7 +973,7 @@ extension OpenSSHKeyParser {
                                        comment: comment, publicBlob: publicBlob,
                                        privateBlob: plainPrivate),
                 hash: .sha256)
-            if let macHex, mac.hexString != macHex {
+            if mac.hexString != macHex {
                 throw OpenSSHKeyError.invalidKey("PPK MAC 校验失败，文件可能损坏")
             }
         } else {
@@ -931,7 +1018,8 @@ extension OpenSSHKeyParser {
             _ = try publicReader.readString()
             _ = try publicReader.readData()
             let scalar = try privateReader.readData()
-            material = .ecdsa(curve: curve, scalar: magnitude(scalar))
+            material = .ecdsa(curve: curve,
+                              scalar: try validatedECDSAScalar(curve: curve, scalar: scalar))
         default:
             throw OpenSSHKeyError.unsupportedFormat(
                 "PPK 算法 \(algorithm)（只支持 RSA / ECDSA / ed25519）")
@@ -1012,7 +1100,12 @@ extension OpenSSHKeyParser {
             return sshString(Data("ssh-ed25519".utf8)) + sshString(publicKey)
         case .ecdsa(let curve, let scalar):
             let size = curveSize(curve)
-            let raw = Data(scalar.suffix(size)).leftPadded(to: size)
+            let magnitudeScalar = magnitude(scalar)
+            guard magnitudeScalar.count <= size,
+                  magnitudeScalar.contains(where: { $0 != 0 }) else {
+                throw OpenSSHKeyError.invalidKey("ECDSA 标量长度不合法")
+            }
+            let raw = magnitudeScalar.leftPadded(to: size)
             let publicPoint: Data
             do {
                 switch curve {
@@ -1054,6 +1147,18 @@ extension OpenSSHKeyParser {
             value = Data([0]) + value
         }
         return sshString(value)
+    }
+
+    /// M02：ECDSA 标量校验——去前导零后不得超过曲线长度、不得为零；
+    /// 超长直接报错，绝不截断成另一把钥匙。
+    private static func validatedECDSAScalar(curve: String, scalar: Data) throws -> Data {
+        let value = magnitude(scalar)
+        guard value.count <= curveSize(curve),
+              value.contains(where: { $0 != 0 }) else {
+            throw OpenSSHKeyError.invalidKey(
+                "ECDSA 标量长度不合法（\(curve) 应不超过 \(curveSize(curve)) 字节）")
+        }
+        return value
     }
 
     /// 去掉 mpint / DER INTEGER 的前导零，留量级。
@@ -1161,9 +1266,12 @@ extension OpenSSHKeyParser {
     }
 
     private static func oidString(_ content: Data) throws -> String {
-        guard let first = content.first else {
-            throw OpenSSHKeyError.invalidKey("OID 为空")
+        // H02：OID 内容限长、每个 arc 累加前查溢出、末尾未终止的
+        // arc（continuation bit 未清）判损坏，防恶意 DER 整数溢出崩溃。
+        guard !content.isEmpty, content.count <= 128 else {
+            throw OpenSSHKeyError.invalidKey("OID 长度不合法")
         }
+        let first = content[content.startIndex]
         var parts: [Int]
         if first < 80 {
             parts = [Int(first) / 40, Int(first) % 40]
@@ -1171,18 +1279,45 @@ extension OpenSSHKeyParser {
             parts = [2, Int(first) - 80]
         }
         var value = 0
+        var arcBytes = 0
         for byte in content.dropFirst() {
+            if arcBytes == 0, byte == 0x80 {
+                throw OpenSSHKeyError.invalidKey("OID arc 非最短编码")
+            }
+            guard value <= (Int.max - 0x7F) / 128 else {
+                throw OpenSSHKeyError.invalidKey("OID arc 数值溢出")
+            }
             value = (value << 7) | Int(byte & 0x7F)
+            arcBytes += 1
             if byte & 0x80 == 0 {
                 parts.append(value)
                 value = 0
+                arcBytes = 0
             }
+        }
+        guard arcBytes == 0 else {
+            throw OpenSSHKeyError.invalidKey("OID arc 未终止")
         }
         return parts.map(String.init).joined(separator: ".")
     }
 
-    private static func derInteger(_ content: Data) -> Int {
-        content.reduce(0) { ($0 << 8) | Int($1) }
+    /// H02：DER INTEGER 限长防溢出——只接受非负、≤8 字节、值不超
+    /// Int.max 的编码；空/负数/超长直接判损坏，不做截断。
+    private static func derInteger(_ content: Data) throws -> Int {
+        guard !content.isEmpty, content.count <= 8 else {
+            throw OpenSSHKeyError.invalidKey("DER INTEGER 长度不合法：\(content.count)")
+        }
+        guard let first = content.first, first & 0x80 == 0 else {
+            throw OpenSSHKeyError.invalidKey("DER INTEGER 为负数")
+        }
+        var value: UInt64 = 0
+        for byte in content {
+            value = (value << 8) | UInt64(byte)
+        }
+        guard value <= UInt64(Int.max) else {
+            throw OpenSSHKeyError.invalidKey("DER INTEGER 数值溢出")
+        }
+        return Int(value)
     }
 }
 
@@ -1289,9 +1424,14 @@ extension OpenSSHKeyParser {
 
     private static func scrypt(password: Data, salt: Data, n: Int, r: Int, p: Int,
                                keyLength: Int) throws -> Data {
+        // H04：上限收紧——内存 128·r·N ≤64MiB（OpenSSL 默认约 32MiB），
+        // r/p 各 ≤16 且 128·r·p 的初始块也封顶防大分配。
         guard n > 1, (n & (n - 1)) == 0, r > 0, p > 0,
-              n <= 1_048_576, r <= 32, p <= 32,
-              128 * r * n <= 268_435_456 else {
+              n <= 262_144, r <= 16, p <= 16 else {
+            throw OpenSSHKeyError.unsupportedFormat("scrypt 参数超出可接受范围（N=\(n) r=\(r) p=\(p)）")
+        }
+        guard 128 * r * n <= 67_108_864,
+              128 * r * p <= 1_048_576 else {
             throw OpenSSHKeyError.unsupportedFormat("scrypt 参数超出可接受范围（N=\(n) r=\(r) p=\(p)）")
         }
         var buffer = pbkdf2(password: password, salt: salt, iterations: 1,
@@ -1429,6 +1569,40 @@ extension OpenSSHKeyParser {
     private static func ccCrypt(operation: CCOperation, algorithm: CCAlgorithm,
                                 options: CCOptions, key: Data, iv: Data?,
                                 input: Data) throws -> Data {
+        // H01：入口统一校验 key / IV / 输入长度——key 长度须与算法
+        // 匹配，CBC 的 IV 须为块大小（AES 16 / DES·3DES 8），ECB 不
+        // 带 IV；输入须为整块。不合规直接报错，不把短 IV 交给
+        // CommonCrypto 越界读。
+        let blockSize: Int
+        let validKeyLengths: [Int]
+        if algorithm == CCAlgorithm(kCCAlgorithmAES) {
+            blockSize = 16
+            validKeyLengths = [16, 24, 32]
+        } else if algorithm == CCAlgorithm(kCCAlgorithm3DES) {
+            blockSize = 8
+            validKeyLengths = [24]
+        } else if algorithm == CCAlgorithm(kCCAlgorithmDES) {
+            blockSize = 8
+            validKeyLengths = [8]
+        } else {
+            throw OpenSSHKeyError.unsupportedFormat("对称算法不受支持")
+        }
+        guard validKeyLengths.contains(key.count) else {
+            throw OpenSSHKeyError.invalidKey("对称密钥长度不合法：\(key.count)")
+        }
+        if options & CCOptions(kCCOptionECBMode) != 0 {
+            guard iv == nil || iv?.isEmpty == true else {
+                throw OpenSSHKeyError.invalidKey("ECB 模式不应带 IV")
+            }
+        } else {
+            guard iv?.count == blockSize else {
+                throw OpenSSHKeyError.invalidKey(
+                    "IV 长度不合法：\(iv?.count ?? 0)（应为 \(blockSize)）")
+            }
+        }
+        guard !input.isEmpty, input.count % blockSize == 0 else {
+            throw OpenSSHKeyError.invalidKey("密文长度不是块大小的整数倍")
+        }
         var keyBytes = [UInt8](key)
         var ivBytes = iv.map { [UInt8]($0) } ?? []
         var inputBytes = [UInt8](input)
@@ -1741,9 +1915,15 @@ extension OpenSSHKeyParser {
     private static func argon2(password: Data, salt: Data, passes: Int,
                                memoryKiB: Int, parallelism: Int,
                                outputLength: Int, type: Int) throws -> Data {
-        guard passes >= 1, passes <= 100,
-              memoryKiB >= 8, memoryKiB <= 262_144,
-              parallelism >= 1, parallelism <= 16 else {
+        // H04：上限收紧——内存 ≤128MiB、passes ≤32、并行 ≤8，且
+        // 内存×passes 总工作量封顶（PuTTY 默认 8MiB×13 远在限内）。
+        guard passes >= 1, passes <= 32,
+              memoryKiB >= 8, memoryKiB <= 131_072,
+              parallelism >= 1, parallelism <= 8 else {
+            throw OpenSSHKeyError.unsupportedFormat(
+                "PPK Argon2 参数超出可接受范围（memory=\(memoryKiB)KiB passes=\(passes) parallelism=\(parallelism)）")
+        }
+        guard memoryKiB * passes <= 524_288 else {
             throw OpenSSHKeyError.unsupportedFormat(
                 "PPK Argon2 参数超出可接受范围（memory=\(memoryKiB)KiB passes=\(passes) parallelism=\(parallelism)）")
         }

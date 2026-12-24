@@ -28,7 +28,8 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             TabView(selection: $selectedTab) {
-                ServerListView()
+                // (第 5 轮 H1) 告知列表是否当前 Tab：切走后停其状态轮询。
+                ServerListView(isActiveTab: selectedTab == 0)
                     .tabItem {
                         Label("服务器", systemImage: "server.rack")
                     }

@@ -118,9 +118,14 @@ struct FilePreviewView: View {
     var onEdit: (() -> Void)?
     var onDownloadShare: (() -> Void)?
 
-    /// 预览也怕大文件：>5MB 的文本/JSON 不直接读进内存，先提示。
-    /// 图片不走这条（UIImage 直接读文件，不进 String）。
+    /// 预览也怕大文件：>5MB 的文本/JSON 下载前先提示（审计 M3：
+    /// 以前是先整文件下载完才提示，大文件流量/磁盘已经花掉了）。
     static let largeTextThreshold: UInt64 = 5 * 1024 * 1024
+    /// (审计 M3) 图片预览上限 20MB：超了不下载、不解码，改走下载/分享。
+    static let imageThreshold: UInt64 = 20 * 1024 * 1024
+    /// (审计 M3) 文本预览硬上限 20MB：确认过“仍要预览”也不整读进内存，
+    /// 超了改走下载/分享或编辑器分段看（编辑器另有 1MB 提示）。
+    static let textHardThreshold: UInt64 = 20 * 1024 * 1024
 
     @Environment(\.dismiss) private var dismiss
 
@@ -204,7 +209,15 @@ struct FilePreviewView: View {
             }
             .alert("文件较大", isPresented: $showLargeTextWarning) {
                 Button("仍要预览") {
-                    Task { await loadTextPreview(force: true) }
+                    Task {
+                        // 还没下载（下载前提示）就带 force 走完整加载；
+                        // 已下载（实际大小复核时提示）直接读已下的那份。
+                        if tempURL != nil {
+                            await loadTextPreview(force: true)
+                        } else {
+                            await loadPreview(forceLargeText: true)
+                        }
+                    }
                 }
                 Button("取消", role: .cancel) { dismiss() }
             } message: {
@@ -274,14 +287,49 @@ struct FilePreviewView: View {
 
     // MARK: - 加载
 
-    private func loadPreview() async {
+    private func loadPreview(forceLargeText: Bool = false) async {
         isLoading = true
         loadError = nil
+        // (审计 M3) 下载前先按 entry.size 判断：图片 >20MB、文本 >20MB
+        // 直接不下；文本 5–20MB 先提示、确认后才下载（以前先下完才提示）。
+        // size 为 nil（服务器没报）时放行下载，下载后按实际大小复核。
+        if let size = entry.size {
+            if kind == .image, size > Self.imageThreshold {
+                isLoading = false
+                loadError = "图片约 \(size / 1024 / 1024)MB，超过 20MB 预览上限。可以下载到手机后再看。"
+                return
+            }
+            if kind.isEditable, size > Self.textHardThreshold {
+                isLoading = false
+                loadError = "文件约 \(size / 1024 / 1024)MB，超过 20MB 预览上限。可以下载到手机后再看。"
+                return
+            }
+            if kind.isEditable, size > Self.largeTextThreshold, !forceLargeText {
+                isLoading = false
+                showLargeTextWarning = true
+                return
+            }
+        }
         do {
             let url = FileManager.default.temporaryDirectory
                 .appendingPathComponent(UUID().uuidString + "-" + entry.name)
             try await sftp.download(remotePath: entry.path, to: url)
             tempURL = url
+            // (审计 M3) 读入内存前按实际落盘大小复核：entry.size 可能
+            // 没报或报小了，实际文件才是要读进内存的那份。
+            if let actual = Self.fileSize(of: url) {
+                if kind == .image, actual > Self.imageThreshold {
+                    throw SFTPError.message("图片约 \(actual / 1024 / 1024)MB，超过 20MB 预览上限。可以下载到手机后再看。")
+                }
+                if kind.isEditable, actual > Self.textHardThreshold {
+                    throw SFTPError.message("文件约 \(actual / 1024 / 1024)MB，超过 20MB 预览上限。可以下载到手机后再看。")
+                }
+                if kind.isEditable, actual > Self.largeTextThreshold, !forceLargeText {
+                    isLoading = false
+                    showLargeTextWarning = true
+                    return
+                }
+            }
             switch kind {
             case .image:
                 // 第 5 轮 U-10：读盘 + 解码放后台做（.task 在主 actor 上，
@@ -296,13 +344,7 @@ struct FilePreviewView: View {
                 image = uiImage
                 isLoading = false
             case .code, .text, .markdown, .json:
-                // >5MB 的文本先提示，等用户确认后再读。
-                if (entry.size ?? 0) > Self.largeTextThreshold {
-                    isLoading = false
-                    showLargeTextWarning = true
-                } else {
-                    await loadTextPreview(force: true)
-                }
+                await loadTextPreview(force: true)
             default:
                 // 调用方已按类型分流，理论上走不到这里；万一走到就显示“不能预览”。
                 isLoading = false
@@ -313,10 +355,22 @@ struct FilePreviewView: View {
         }
     }
 
+    /// 本地文件实际字节数（读不到时 nil，调用方按未知处理）。
+    private static func fileSize(of url: URL) -> UInt64? {
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber
+        return size.map { UInt64(clamping: $0.int64Value) }
+    }
     /// 文本类预览：读文件 → 按类型处理（Markdown 渲染 / JSON 格式化 / 代码高亮 / 纯文本）。
     /// 解析放后台 Task，主线程只接结果。
     private func loadTextPreview(force: Bool) async {
         guard let tempURL else { return }
+        // (审计 M3) 读入前最后一道复核（与 loadPreview 同款上限）：
+        // 任何路径进来，>20MB 都不整读进内存。
+        if let actual = Self.fileSize(of: tempURL), actual > Self.textHardThreshold {
+            isLoading = false
+            loadError = "文件约 \(actual / 1024 / 1024)MB，超过 20MB 预览上限。可以下载到手机后再看。"
+            return
+        }
         isLoading = true
         loadError = nil
         do {

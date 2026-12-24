@@ -24,7 +24,7 @@ struct SessionTabBar: View {
                     Text("服务器")
                 }
                 .font(.subheadline)
-                .foregroundStyle(Color.mistAccent)
+                .foregroundStyle(Color.mistAccentOnDark)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("返回服务器列表")
@@ -70,7 +70,7 @@ struct SessionTabBar: View {
                     } else if isDisconnected {
                         Image(systemName: "wifi.slash")
                             .font(.caption2)
-                            .foregroundStyle(Color.mistWarning)
+                            .foregroundStyle(Color.mistWarningOnDark)
                     }
                     Text(session.title)
                         .font(.subheadline)
@@ -101,7 +101,7 @@ struct SessionTabBar: View {
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(
-                    isActive ? Color.mistAccent.opacity(0.6) : Color.clear,
+                    isActive ? Color.mistAccentOnDark.opacity(0.6) : Color.clear,
                     lineWidth: 1
                 )
         )

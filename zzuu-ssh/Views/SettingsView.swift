@@ -155,11 +155,15 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Text("服务器列表与密码/私钥同步到 iCloud（私有库，仅自己可见）；密码/私钥先加密再上传，同步密钥不出本机钥匙串。关闭后只留本地数据，不删除云端记录。")
+                // (第 6 轮 L03) 文案如实：同步密钥优先经 iCloud 钥匙串
+                // 同步到同 Apple ID 的其他设备（这正是新设备能解密的
+                // 前提），不能再写“不出本机钥匙串”；它不随服务器记录
+                // 上传到 CloudKit，云端只有密文。
+                Text("服务器列表与密码/私钥同步到 iCloud（私有库，仅自己可见）；密码/私钥先用同步密钥加密再上传，云端只有密文。同步密钥存钥匙串，并优先经 iCloud 钥匙串同步到同一 Apple ID 的其他设备（不随记录上传到 CloudKit）；iCloud 钥匙串未开启时同步密钥只在本机，新设备需重新输入密码。关闭后只留本地数据，不删除云端记录。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if sync.isEnabled && !sync.isSyncKeyShared {
-                    Text("同步密钥未进 iCloud 钥匙串：本设备密码解不开新设备的云端密码，新设备上需重新输入密码。请在各设备系统设置里开启 iCloud 钥匙串。")
+                    Text("同步密钥未进 iCloud 钥匙串：其他设备解不开本设备上传的云端密码，新设备上需重新输入密码。请在各设备系统设置里开启 iCloud 钥匙串。")
                         .font(.caption)
                         .foregroundStyle(Color.mistWarning)
                 }
@@ -217,6 +221,11 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text("小组件扩展 ID (推导): \(WidgetServerCache.widgetExtensionBundleID)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                // (第 7/10 轮 M02) 实际选用的 App Group + 容器是否可用：
+                // 签名后在这里对一眼小组件共享区有没有真生效。
+                Text("App Group: \(WidgetServerCache.appGroupDiagnosticSummary)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

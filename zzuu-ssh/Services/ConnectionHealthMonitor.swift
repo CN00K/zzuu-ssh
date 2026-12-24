@@ -49,13 +49,23 @@ final class ConnectionHealthMonitor {
     private var probeGeneration = 0
 
     /// 用户按键 / 收到输出时调（终端页的 coordinator 里调），刷新空闲计时。
+    /// (第 10 轮 H04) 节流到最多每秒记一次：输出洪峰时每批输出都会调这里，
+    /// lastActivity 是 @Observable 的存储属性，逐批赋值会逐批触发观察失效；
+    /// 空闲判定是 30 秒粒度，1 秒节流的误差可忽略。持续活动时每秒仍会
+    /// 刷新一次，不会误判空闲。
     func noteActivity() {
-        lastActivity = Date()
+        let now = Date()
+        guard now.timeIntervalSince(lastActivity) >= 1 else { return }
+        lastActivity = now
     }
 
     /// 开始探测（远程会话用；本地 iSH 不走 SSH，不要调 start）。
     func start(server: Server) {
         stop()
+        // (第 10 轮 M10) start 必须重置状态：stop() 故意不翻 health，
+        // 上一会话的 slow/failed 会被新会话继承，顶栏一进页就误报。
+        health = .healthy
+        lastRoundTrip = nil
         self.server = server
         isLocal = false
         lastActivity = Date()

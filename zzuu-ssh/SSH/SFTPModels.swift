@@ -110,7 +110,7 @@ public enum SFTPError: Error, LocalizedError {
     /// 读到文件末尾（STATUS EOF=1；内部流转用，正常读完不抛给 UI）。
     case eof
 
-    /// 单个请求 30 秒没回包。
+    /// 服务器没有响应（Citadel 无单请求超时，见 SFTPClient 文件头）。
     case timeout
 
     /// 协议异常：包格式不对、响应类型不是预期的那种。
@@ -130,7 +130,7 @@ public enum SFTPError: Error, LocalizedError {
         case .eof:
             return "已到文件末尾"
         case .timeout:
-            return "服务器 30 秒没有响应"
+            return "服务器没有响应"
         case .protocolError(let reason):
             return "SFTP 协议错误：\(reason)"
         case .disconnected:

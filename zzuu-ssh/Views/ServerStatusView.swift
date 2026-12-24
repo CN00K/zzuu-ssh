@@ -20,7 +20,10 @@ enum DistroKind: Equatable {
     case ubuntu, debian, centos, rocky, alma, rhel, fedora, arch, alpine
     case openSUSE, alibaba, tencentOS, amazon, generic
 
-    static func resolve(id: String?, os: String?, prettyName: String?) -> DistroKind {
+    /// idLike（os-release ID_LIKE，第 5 轮 L4）：ID 精确匹配不上时按
+    /// 近亲词逐个试（如 ID=ol、ID_LIKE="fedora" 显示 Fedora 徽章）。
+    static func resolve(id: String?, os: String?, prettyName: String?,
+                        idLike: String? = nil) -> DistroKind {
         if let id = id?.lowercased().trimmingCharacters(in: .whitespaces), !id.isEmpty {
             switch id {
             case "ubuntu": return .ubuntu
@@ -38,6 +41,12 @@ enum DistroKind: Equatable {
             case "tencentos", "tlinux": return .tencentOS
             case "amzn", "amazon": return .amazon
             default: break
+            }
+        }
+        if let idLike {
+            for token in idLike.lowercased().split(separator: " ") {
+                let kind = resolve(id: String(token), os: nil, prettyName: nil)
+                if kind != .generic { return kind }
             }
         }
         let name = [os, prettyName].compactMap { $0 }.joined(separator: " ").lowercased()
@@ -252,13 +261,15 @@ private struct SmileArcShape: Shape {
 struct DistroBadgeView: View {
     var os: String?
     var id: String? = nil
+    /// os-release ID_LIKE（第 5 轮 L4）：ID 认不出时图标兜底，旧调用不传。
+    var idLike: String? = nil
     var version: String? = nil
     var prettyName: String? = nil
     var size: CGFloat = 28
     var showLabel: Bool = true
 
     private var kind: DistroKind {
-        DistroKind.resolve(id: id, os: os, prettyName: prettyName)
+        DistroKind.resolve(id: id, os: os, prettyName: prettyName, idLike: idLike)
     }
 
     private var labelText: String {
@@ -577,7 +588,9 @@ struct ServerStatusView: View {
     }
 
     private func formatUptime(_ seconds: Double) -> String {
-        let total = Int(seconds)
+        // (第 5 轮 L5) 源头 parseUptime 已夹 100 年上限，这里再夹一层：
+        // Int(Double) 超范围会 trap，展示层不信任入参。
+        let total = Int(min(max(seconds, 0), 100 * 365.25 * 24 * 3600))
         let days = total / 86400
         let hours = (total % 86400) / 3600
         let minutes = (total % 3600) / 60
@@ -711,6 +724,8 @@ struct StatusMeterRow: View {
 /// 消失时停掉；默认是列表视图，只有用户切到卡片墙才产生这些连接。
 struct ServerCardView: View {
     let server: Server
+    /// 列表是否可见（第 5 轮 H1）：被遮盖时停轮询，见 DashboardSectionView。
+    var isActive: Bool = true
     var onConnect: () -> Void
     var onOpenDetail: () -> Void
 
@@ -793,8 +808,18 @@ struct ServerCardView: View {
             // (第 9 轮 H-02) 后台启动时不轮询：BGTask 拉起若挂载场景，
             // 卡片 .task 也会跑，N 路轮询挤占 25 秒后台预算；只在前台启动，
             // 回到前台时由下面的 onChange 补起。
-            if scenePhase == .active {
+            if scenePhase == .active, isActive {
                 statusService.startPolling(server: server)
+            }
+        }
+        .onChange(of: isActive) { _, active in
+            // (第 5 轮 H1) 遮盖即停、露面即起；start/stop 幂等。
+            if active {
+                if scenePhase == .active {
+                    statusService.startPolling(server: server)
+                }
+            } else {
+                statusService.stopPolling()
             }
         }
         // v4 状态告警 + 小组件缓存：每次轮询拿到新快照就判断一次阈值
@@ -836,7 +861,8 @@ struct ServerCardView: View {
             // “详情页打开期间卡片照常轮询”的行为相同，不更差。
             if phase == .background {
                 statusService.stopPolling()
-            } else if phase == .active {
+            } else if phase == .active, isActive {
+                // 回前台但仍被遮盖时不起，等 isActive 变 true（H1）。
                 statusService.startPolling(server: server)
             }
         }

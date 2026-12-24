@@ -65,6 +65,14 @@ struct SFTPBrowserView: View {
     @State private var creatingKind: CreateKind?
     @State private var createName = ""
     @State private var uploadError: String?
+    /// (审计) 轻提示（同名拦截/跳过文件夹等）：走 alert，不进 errorMessage——
+    /// errorMessage 会把列表换成整屏“加载失败”，拦截类提示不该踢走用户。
+    @State private var noticeMessage: String?
+    /// (审计 H2) 上传同名待确认覆盖的队列：当前一个 + 后面排队的
+    /// （拖入多个同名文件时逐个确认，不互相顶掉）。
+    @State private var pendingUpload: PendingUpload?
+    @State private var pendingUploadQueue: [PendingUpload] = []
+    @State private var showUploadOverwriteConfirm = false
 
     // MARK: v2 状态
 
@@ -114,6 +122,13 @@ struct SFTPBrowserView: View {
         formatter.countStyle = .file
         return formatter
     }()
+
+    /// GB（Double）→ 字节数（Int64）：df 报出异常大值时 Int64(Double)
+    /// 直接转会 trap，先夹到安全范围（9e18 < Int64.max）。
+    fileprivate static func byteCount(fromGB gb: Double) -> Int64 {
+        guard gb.isFinite else { return 0 }
+        return Int64(min(max(gb * 1024 * 1024 * 1024, 0), 9_000_000_000_000_000_000))
+    }
 
     fileprivate static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -230,7 +245,7 @@ struct SFTPBrowserView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("确定删除选中的 \(selection.count) 项吗？此操作不可恢复。")
+            Text("确定删除选中的 \(selection.count) 项吗？文件夹需为空才能删除。此操作不可恢复。")
         }
         .alert("主机指纹确认", isPresented: hostKeyAlertBinding) {
             Button("信任") {
@@ -273,6 +288,17 @@ struct SFTPBrowserView: View {
             Button("好", role: .cancel) { uploadError = nil }
         } message: {
             Text(uploadError ?? "")
+        }
+        .alert("提示", isPresented: noticeBinding) {
+            Button("好", role: .cancel) { noticeMessage = nil }
+        } message: {
+            Text(noticeMessage ?? "")
+        }
+        .alert("覆盖同名文件？", isPresented: $showUploadOverwriteConfirm) {
+            Button("覆盖", role: .destructive) { confirmPendingUpload() }
+            Button("取消", role: .cancel) { cancelPendingUpload() }
+        } message: {
+            Text("当前目录已有“\(pendingUpload?.remoteName ?? "")”，上传会覆盖它，此操作不可恢复。")
         }
     }
 
@@ -343,7 +369,7 @@ struct SFTPBrowserView: View {
             if let used = diskUsedGB, let total = diskTotalGB, total > 0 {
                 HStack(spacing: 8) {
                     diskRing(used: used, total: total)
-                    Text("可用 \(Self.byteFormatter.string(fromByteCount: Int64((total - used) * 1024 * 1024 * 1024)))  已用 \(Self.byteFormatter.string(fromByteCount: Int64(used * 1024 * 1024 * 1024)))  总共 \(Self.byteFormatter.string(fromByteCount: Int64(total * 1024 * 1024 * 1024)))")
+                    Text("可用 \(Self.byteFormatter.string(fromByteCount: Self.byteCount(fromGB: total - used)))  已用 \(Self.byteFormatter.string(fromByteCount: Self.byteCount(fromGB: used)))  总共 \(Self.byteFormatter.string(fromByteCount: Self.byteCount(fromGB: total)))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -561,7 +587,9 @@ struct SFTPBrowserView: View {
             Button("取消", role: .cancel) { deletingEntry = nil }
         } message: {
             if let entry = deletingEntry {
-                Text("确定删除“\(entry.name)”吗？此操作不可恢复。")
+                Text(entry.isDirectory
+                    ? "确定删除文件夹“\(entry.name)”吗？非空文件夹删不掉（需先清空里面），此操作不可恢复。"
+                    : "确定删除“\(entry.name)”吗？此操作不可恢复。")
             }
         }
         .alert(creatingKind?.rawValue ?? "新建", isPresented: creatingBinding) {
@@ -647,6 +675,10 @@ struct SFTPBrowserView: View {
 
     private var uploadErrorBinding: Binding<Bool> {
         Binding(get: { uploadError != nil }, set: { if !$0 { uploadError = nil } })
+    }
+
+    private var noticeBinding: Binding<Bool> {
+        Binding(get: { noticeMessage != nil }, set: { if !$0 { noticeMessage = nil } })
     }
 
     // MARK: - 工具栏：传输队列入口
@@ -1213,6 +1245,12 @@ struct SFTPBrowserView: View {
             defer {
                 if accessing { url.stopAccessingSecurityScopedResource() }
             }
+            // (审计 L4) 文件夹直接拦：拷到临时目录再传会在读目录时失败，
+            // 还留一份无用副本。逐个上传里面的文件才是支持的用法。
+            if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                uploadError = "不能上传文件夹“\(url.lastPathComponent)”，请逐个上传里面的文件。"
+                return
+            }
             do {
                 let tempURL = FileManager.default.temporaryDirectory
                     .appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
@@ -1220,17 +1258,85 @@ struct SFTPBrowserView: View {
                 try await Task.detached(priority: .utility) {
                     try FileManager.default.copyItem(at: url, to: tempURL)
                 }.value
-                transferQueue.enqueueUpload(
+                // (审计 H2) 同名先确认再进队列（见 requestUpload）。
+                requestUpload(
                     localURL: tempURL,
-                    remotePath: joinPath(currentPath, url.lastPathComponent)
+                    remoteName: url.lastPathComponent,
+                    deleteOnCancel: true
                 )
-                showQueue = true
             } catch {
                 uploadError = error.localizedDescription
             }
         }
     }
 
+    /// (审计 H2) 上传入口统一过这里：当前目录 entries 里有同名时先弹
+    /// 确认覆盖，不静默覆盖；同名的是文件夹则直接拦（覆盖不了）。
+    /// entries 是当前目录的快照——确认期间目录内容被别人改了的竞态
+    /// 拦不住（服务端无条件 rename），至少本机可见的同名都确认过。
+    /// destDir 在这里拍下：确认框开着时用户切目录也不传错地方。
+    private func requestUpload(localURL: URL, remoteName: String, deleteOnCancel: Bool) {
+        if let existing = entries.first(where: { $0.name == remoteName }) {
+            if existing.isDirectory {
+                if deleteOnCancel {
+                    try? FileManager.default.removeItem(at: localURL)
+                }
+                uploadError = "当前目录已有同名文件夹“\(remoteName)”，不能用文件覆盖它。"
+                return
+            }
+            let pending = PendingUpload(
+                localURL: localURL,
+                remoteName: remoteName,
+                destDir: currentPath,
+                deleteOnCancel: deleteOnCancel
+            )
+            if pendingUpload == nil {
+                pendingUpload = pending
+                showUploadOverwriteConfirm = true
+            } else {
+                pendingUploadQueue.append(pending)
+            }
+            return
+        }
+        transferQueue.enqueueUpload(
+            localURL: localURL,
+            remotePath: joinPath(currentPath, remoteName)
+        )
+        showQueue = true
+    }
+
+    private func confirmPendingUpload() {
+        guard let pending = pendingUpload else { return }
+        pendingUpload = nil
+        showUploadOverwriteConfirm = false
+        transferQueue.enqueueUpload(
+            localURL: pending.localURL,
+            remotePath: joinPath(pending.destDir, pending.remoteName)
+        )
+        advancePendingUpload()
+    }
+
+    private func cancelPendingUpload() {
+        guard let pending = pendingUpload else { return }
+        pendingUpload = nil
+        showUploadOverwriteConfirm = false
+        // 取消的临时副本删掉（本地窗格的源文件在 Documents，不删）。
+        if pending.deleteOnCancel {
+            try? FileManager.default.removeItem(at: pending.localURL)
+        }
+        advancePendingUpload()
+    }
+
+    /// 确认/取消一个后：队列里还有就接着弹下一个；没有就打开队列页
+    /// 看进度（延一拍，避免 alert 还没收完 sheet 就抢着弹）。
+    private func advancePendingUpload() {
+        if !pendingUploadQueue.isEmpty {
+            pendingUpload = pendingUploadQueue.removeFirst()
+            DispatchQueue.main.async { showUploadOverwriteConfirm = true }
+        } else {
+            DispatchQueue.main.async { showQueue = true }
+        }
+    }
     // MARK: - 复制 / 剪切 / 粘贴（剪贴板）
 
     /// 剪贴板：记下要复制的条目（复制不搬东西，粘贴时才下载再上传）。
@@ -1351,6 +1457,12 @@ struct SFTPBrowserView: View {
             errorMessage = "新名称不能包含 /，改名只在当前目录内进行。"
             return
         }
+        // (审计 H1) 同名拦截：OpenSSH rename 会静默覆盖已存在的目标，
+        // 改名撞上同目录已有条目时先拦下，一项都不动。
+        guard !entries.contains(where: { $0.name == name && $0.path != entry.path }) else {
+            noticeMessage = "当前目录已存在同名文件或文件夹“\(name)”，未覆盖。"
+            return
+        }
         Task {
             do {
                 try await sftp.rename(from: entry.path, to: joinPath(currentPath, name))
@@ -1421,15 +1533,26 @@ struct SFTPBrowserView: View {
     /// 批量下载：选中的文件（跳过文件夹）逐个进传输队列，完成后打开队列页。
     private func downloadSelectedEntries() {
         let files = selectedEntries.filter { !$0.isDirectory }
-        guard !files.isEmpty else { return }
+        let folderCount = selectedEntries.count - files.count
+        guard !files.isEmpty else {
+            if folderCount > 0 {
+                noticeMessage = "选中的都是文件夹，批量下载只下文件，已全部跳过。"
+            }
+            return
+        }
         for entry in files {
             transferQueue.enqueueDownload(entry: entry)
         }
         editMode = .inactive
         selection.removeAll()
-        showQueue = true
+        // (审计 L4) 跳过了文件夹要明说，不能装作全下了；这时不自动开
+        // 队列页（alert 与 sheet 同拍会互相顶掉），进度在工具栏队列入口看。
+        if folderCount > 0 {
+            noticeMessage = "已跳过 \(folderCount) 个文件夹（批量下载只下文件），其余 \(files.count) 个已加入下载队列。"
+        } else {
+            showQueue = true
+        }
     }
-
     /// 批量删除：二次确认后逐个删，删完刷新一次；中途失败就停下并报错。
     private func deleteSelectedEntries() {
         guard let sftp else { return }
@@ -1455,13 +1578,32 @@ struct SFTPBrowserView: View {
         guard let sftp else { return }
         let targets = selectedEntries
         guard !targets.isEmpty else { return }
-        editMode = .inactive
-        selection.removeAll()
         Task {
             do {
+                // (审计 H1) 先预检、后动手，一项都不先移：
+                // 1) 不能把文件夹移进它自己或它的子目录；
+                // 2) 目标目录已有同名时 rename 会静默覆盖（OpenSSH），拦截；
+                // 3) 本批内部重名（清洗后的显示名撞车）同样拦截。
+                if let selfMove = targets.first(where: {
+                    targetDir == $0.path || targetDir.hasPrefix($0.path + "/")
+                }) {
+                    noticeMessage = "不能把“\(selfMove.name)”移进它自己或它的子目录。"
+                    return
+                }
+                let names = targets.map(\.name)
+                if Set(names).count != names.count {
+                    noticeMessage = "选中的项目里有重名，批量移动会互相覆盖，未移动。"
+                    return
+                }
+                let existingNames = Set(try await sftp.listDirectory(targetDir).map(\.name))
+                if let conflict = targets.first(where: { existingNames.contains($0.name) }) {
+                    noticeMessage = "目标文件夹已存在同名文件或文件夹“\(conflict.name)”，未覆盖、未移动。"
+                    return
+                }
+                // 预检过了才退出多选（拦截时保留选中，用户改完可重试）。
+                editMode = .inactive
+                selection.subtract(targets.map(\.path))
                 for entry in targets {
-                    // 同名文件在目标目录已存在时 rename 会失败，整批停下并报错，
-                    // 不静默覆盖（覆盖是不可逆操作）。
                     try await sftp.rename(from: entry.path, to: joinPath(targetDir, entry.name))
                 }
                 await loadCurrentDirectory()
@@ -1471,7 +1613,6 @@ struct SFTPBrowserView: View {
             }
         }
     }
-
     // MARK: - v3：服务器间直传
 
     /// 直传目标选择表：挑一台别的服务器 + 填目标目录。
@@ -1573,12 +1714,12 @@ struct SFTPBrowserView: View {
 
     private func sizeText(for entry: SFTPEntry) -> String {
         guard let size = entry.size else { return "大小未知" }
-        return Self.byteFormatter.string(fromByteCount: Int64(size))
+        return Self.byteFormatter.string(fromByteCount: Int64(clamping: size))
     }
 
     private func isLargeFile(_ entry: SFTPEntry) -> Bool {
         guard let size = entry.size else { return false }
-        return Int64(size) >= ServerTransferService.largeFileThreshold
+        return Int64(clamping: size) >= ServerTransferService.largeFileThreshold
     }
 
     // MARK: - v3 U13：本地/远程之间传文件
@@ -1587,11 +1728,18 @@ struct SFTPBrowserView: View {
     /// 本地文件在 Documents 里长期存在，队列稍后读它没问题（不像临时文件）。
     private func uploadLocalFile(_ url: URL) {
         guard sftp != nil else { return }
-        transferQueue.enqueueUpload(
+        // (审计 L4) 本地窗格只给文件挂“上传”按钮，这里再守一道。
+        if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+            uploadError = "不能上传文件夹“\(url.lastPathComponent)”，请逐个上传里面的文件。"
+            return
+        }
+        // (审计 H2) 与导入/拖入共用同名确认；源文件在 Documents，
+        // 取消确认时不删它。
+        requestUpload(
             localURL: url,
-            remotePath: joinPath(currentPath, url.lastPathComponent)
+            remoteName: url.lastPathComponent,
+            deleteOnCancel: false
         )
-        showQueue = true
     }
 
     /// 远程 → 本地：走传输队列下载（进度在队列页看），完成后把临时文件
@@ -1748,7 +1896,7 @@ private struct SFTPEntryRow: View {
                 if entry.isDirectory {
                     Text("-")
                 } else if let size = entry.size {
-                    Text(SFTPBrowserView.byteFormatter.string(fromByteCount: Int64(size)))
+                    Text(SFTPBrowserView.byteFormatter.string(fromByteCount: Int64(clamping: size)))
                 } else {
                     Text("-")
                 }
@@ -1794,7 +1942,7 @@ private struct SFTPPermissionsSheet: View {
                     LabeledContent("名称", value: entry.name)
                     LabeledContent("路径", value: entry.path)
                     if !entry.isDirectory, let size = entry.size {
-                        LabeledContent("大小", value: SFTPBrowserView.byteFormatter.string(fromByteCount: Int64(size)))
+                        LabeledContent("大小", value: SFTPBrowserView.byteFormatter.string(fromByteCount: Int64(clamping: size)))
                     }
                     if let mtime = entry.mtime {
                         LabeledContent("修改时间", value: SFTPBrowserView.dateFormatter.string(from: mtime))
@@ -1871,7 +2019,7 @@ private struct SFTPGridCell: View {
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
             if !entry.isDirectory, let size = entry.size {
-                Text(SFTPBrowserView.byteFormatter.string(fromByteCount: Int64(size)))
+                Text(SFTPBrowserView.byteFormatter.string(fromByteCount: Int64(clamping: size)))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -1958,4 +2106,13 @@ private struct RemoteFileDragModifier: ViewModifier {
             }
         }
     }
+}
+
+/// (审计 H2) 待确认覆盖的上传：本地源、远端名、拍下的目标目录。
+/// deleteOnCancel：导入/拖入的临时副本取消时删掉；本地窗格的源文件不删。
+private struct PendingUpload {
+    let localURL: URL
+    let remoteName: String
+    let destDir: String
+    let deleteOnCancel: Bool
 }

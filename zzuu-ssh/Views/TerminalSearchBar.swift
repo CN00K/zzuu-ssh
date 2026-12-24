@@ -47,12 +47,12 @@ struct TerminalSearchBar: View {
             }
             Text(countText)
                 .font(.caption)
-                .foregroundStyle(matchIndex == 0 ? Color.mistWarning : Color.white.opacity(0.7))
+                .foregroundStyle(matchIndex == 0 ? Color.mistWarningOnDark : Color.white.opacity(0.7))
                 .monospacedDigit()
                 .lineLimit(1)
             Button("Aa", action: { caseSensitive.toggle(); onQueryChanged() })
                 .font(.subheadline.weight(caseSensitive ? .bold : .regular))
-                .foregroundStyle(caseSensitive ? Color.mistAccent : Color.white.opacity(0.7))
+                .foregroundStyle(caseSensitive ? Color.mistAccentOnDark : Color.white.opacity(0.7))
                 .buttonStyle(.plain)
                 .accessibilityLabel(caseSensitive ? "区分大小写：开" : "区分大小写：关")
             Button(action: onPrevious) {

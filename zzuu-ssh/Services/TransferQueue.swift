@@ -123,10 +123,12 @@ final class TransferQueue {
     var overallProgress: Double? {
         let active = tasks.filter { $0.isActive && $0.totalBytes > 0 }
         guard !active.isEmpty else { return nil }
-        let transferred = active.reduce(0) { $0 + $1.transferredBytes }
-        let total = active.reduce(0) { $0 + $1.totalBytes }
+        // 用 Double 累加：服务端谎报接近 Int64.max 的大小时，
+        // Int64 累加会溢出 trap，Double 只丢精度不崩。
+        let transferred = active.reduce(0.0) { $0 + Double($1.transferredBytes) }
+        let total = active.reduce(0.0) { $0 + Double($1.totalBytes) }
         guard total > 0 else { return nil }
-        return min(1, Double(transferred) / Double(total))
+        return min(1, transferred / total)
     }
 
     // MARK: 入队
@@ -365,14 +367,16 @@ enum TransferFormatting {
 
     /// 速度：字节/秒 → “1.2 MB/s”。
     static func speed(_ bytesPerSecond: Double) -> String {
-        guard bytesPerSecond > 0 else { return "计算中" }
-        return byteFormatter.string(fromByteCount: Int64(bytesPerSecond)) + "/s"
+        guard bytesPerSecond.isFinite, bytesPerSecond > 0 else { return "计算中" }
+        // Int64(Double) 超范围会 trap，先夹到安全范围。
+        let clamped = Int64(min(bytesPerSecond, 9_000_000_000_000_000_000))
+        return byteFormatter.string(fromByteCount: clamped) + "/s"
     }
 
     /// 剩余时间：秒 → “12 秒” / “3 分 20 秒” / “1 小时 5 分”；nil 显示“计算中”。
     static func remainingTime(_ seconds: Double?) -> String {
-        guard let seconds else { return "计算中" }
-        let total = Int(seconds.rounded())
+        guard let seconds, seconds.isFinite else { return "计算中" }
+        let total = Int(min(max(seconds.rounded(), 0), 9_000_000_000_000_000))
         if total < 60 { return "\(total) 秒" }
         if total < 3600 { return "\(total / 60) 分 \(total % 60) 秒" }
         return "\(total / 3600) 小时 \((total % 3600) / 60) 分"

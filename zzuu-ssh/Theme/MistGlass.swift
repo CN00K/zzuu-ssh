@@ -30,7 +30,7 @@ extension Color {
     static var mistOnAccent: Color { adaptive(light: 0xFFFFFF, dark: 0x111113) }
     /// 左滑按钮底色：浅色石墨黑 / 深色深灰 #2E2E34，白字可读。
     /// 深色全局 tint 是银白，左滑按钮默认拿 tint 当底会白底白字，
-    /// 所以左滑按钮逐个显式 .tint(这个色)，删除按钮用 mistDanger。
+    /// 所以左滑按钮逐个显式 .tint(这个色)，删除按钮用 mistDestructiveBackground。
     static var mistSwipeBackground: Color { adaptive(light: 0x1C1C1F, dark: 0x2E2E34) }
     /// 破坏性按钮底色（左滑删除 / 确认安装）：深红，白字可读；
     /// mistDanger 深色值是提亮的浅红，只适合做前景色、不适合当底。
@@ -61,6 +61,20 @@ extension Color {
     static var mistDanger: Color { adaptive(light: 0xA54743, dark: 0xD98A86) }
     /// 语义色：信息——银灰，浅色 #5A5A61 / 深色 #C7C7CF（原雾蓝信息色已去蓝）
     static var mistInfo: Color { adaptive(light: 0x5A5A61, dark: 0xC7C7CF) }
+
+    // MARK: 固定深底专用（第 9 轮对比度 H02/M02）
+    // 终端铬（顶栏/横条/选区条/扩展栏）底色固定近黑、不随系统外观变，
+    // 不能用 adaptive 的 mistAccent/mistDanger/mistWarning：浅色模式下
+    // 它们是石墨黑/深红/深棕，压在 #0B0B0D 上对比度只有约 1.2–3.7:1。
+    // 下面三个是固定提亮值（不分浅深），对 #0B0B0D 对比度均 >7:1；
+    // 只许用在固定深底上，普通页面仍用 adaptive 版。
+    /// 深底强调前景：银白 #E9E9EE（与 mistAccent 深色值同色，固定不翻转）
+    static var mistAccentOnDark: Color { Color(hex: 0xE9E9EE) }
+    /// 深底危险前景：提亮红 #E88F89（只做前景；当底仍用 mistDestructiveBackground）
+    static var mistDangerOnDark: Color { Color(hex: 0xE88F89) }
+    /// 深底警告前景：提亮琥珀 #E3B76B
+    static var mistWarningOnDark: Color { Color(hex: 0xE3B76B) }
+
 }
 
 extension View {

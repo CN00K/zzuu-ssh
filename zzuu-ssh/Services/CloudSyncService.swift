@@ -101,6 +101,11 @@ final class CloudSyncService {
     private static let pushDebounceNanoseconds: UInt64 = 1_500_000_000
 
     private static let enabledKey = "zzuu-ssh.cloudSyncEnabled"
+    /// (第 7/10 轮 H01) lastSynced 是对哪个 CloudKit 容器记的账。
+    /// 默认容器跟运行时 bundle id 走，ESign 证书重签换 bundle id 后
+    /// 容器就换了：旧账不清，新容器拉回空集合会被误判成“远端全删了”，
+    /// 本地服务器跟着全删。拉/推前核对标识，变了就重置 lastSynced。
+    private static let containerIdentityKey = "zzuu-ssh.cloudSync.containerIdentity"
     private static let lastSyncedKey = "zzuu-ssh.cloudSync.lastSynced"
     private static let dirtyAtKey = "zzuu-ssh.cloudSync.dirtyAt"
     private static let pendingDeletesKey = "zzuu-ssh.cloudSync.pendingDeletes"
@@ -184,6 +189,31 @@ final class CloudSyncService {
         self.lastSynced = Self.loadDateMap(key: Self.lastSyncedKey)
         self.pendingDeletes = Set(UserDefaults.standard.stringArray(forKey: Self.pendingDeletesKey) ?? [])
         self.undecryptableSecretIDs = Set(UserDefaults.standard.stringArray(forKey: Self.undecryptableSecretsKey) ?? [])
+    }
+
+    /// (第 7/10 轮 H01) 当前默认容器的标识（跟运行时 bundle id 走，
+    /// 证书适配逻辑不变，这里只读标识做账目绑定）。
+    private static var currentContainerIdentity: String {
+        CKContainer.default().containerIdentifier
+            ?? "iCloud.\(Bundle.main.bundleIdentifier ?? "me.zzuu.zzuu-ssh")"
+    }
+
+    /// (第 7/10 轮 H01) 拉/推前核对容器标识：与记账时不一致（含旧版本
+    /// 没记过标识、账目来源不明）就重置 lastSynced 与解不开标记——
+    /// 它们都是对旧容器的账，拿来对新容器做“远端已删除”推断会误删
+    /// 本地、拿来跳过密文上传会让新容器永远没密码。dirtyAt（本地改动）
+    /// 与 pendingDeletes（本地删除）是对本地的账，保留，推时照常上云。
+    /// 重置后本地服务器视为从未同步：拉时远端有就按 LWW 合入（本地脏
+    /// 的仍以本地为准），推时全量上云。只改账目，不动证书适配本身。
+    private func reconcileContainerIdentity() {
+        let current = Self.currentContainerIdentity
+        let recorded = UserDefaults.standard.string(forKey: Self.containerIdentityKey)
+        guard recorded != current else { return }
+        lastSynced = [:]
+        persistDateMap(lastSynced, key: Self.lastSyncedKey)
+        undecryptableSecretIDs = []
+        UserDefaults.standard.set(Array(undecryptableSecretIDs), forKey: Self.undecryptableSecretsKey)
+        UserDefaults.standard.set(current, forKey: Self.containerIdentityKey)
     }
 
     // MARK: - 接线与开关
@@ -301,6 +331,9 @@ final class CloudSyncService {
             lastMessage = "同步未接线（ServerStore 未 attach），请联系协调人。"
             return
         }
+        // (第 7/10 轮 H01) 先核对容器标识再拉：账目对不上当前容器
+        // 就重置 lastSynced，免得拿旧账把新容器的空集合误判成全删。
+        reconcileContainerIdentity()
         isSyncing = true
         defer {
             isSyncing = false
@@ -323,6 +356,12 @@ final class CloudSyncService {
             }.value
             let (syncKey, shared) = try Self.loadOrCreateSyncKey()
             isSyncKeyShared = shared
+            // (第 7/10 轮 L03) 拉取途中用户关了同步：快照作废不合入，
+            // 不更新 lastSyncAt。applyRemote 入口还会再查一次兜底。
+            guard isEnabled else {
+                lastMessage = "已关闭 iCloud 同步，本次拉取未合入本地。"
+                return
+            }
             let summary = applyRemote(snapshot, syncKey: syncKey, store: store)
             lastSyncAt = Date()
             lastMessage = summary
@@ -339,6 +378,11 @@ final class CloudSyncService {
         syncKey: SymmetricKey,
         store: ServerStore
     ) -> String {
+        // (第 7/10 轮 L03) 关同步复查：拉取途中关了开关，快照整批作废，
+        // 不合入、不删本地、不动账目（pullNow 合入前已查，这里兜底）。
+        guard isEnabled else {
+            return "已关闭 iCloud 同步，本次拉取未合入本地。"
+        }
         store.isApplyingRemoteSync = true
         defer { store.isApplyingRemoteSync = false }
 
@@ -347,6 +391,12 @@ final class CloudSyncService {
         var removed = 0
         var added = 0
         var undecryptableSecrets = 0
+        // (第 7/10 轮 H01) 远端为空、本地非空：不按“远端全删了”处理。
+        // 换容器 / 换账号 / 云端被清时远端都会是空的，集合比对会把本地
+        // 全删；真在别处逐台删光与这种情况分不开，宁可不删、等推送把
+        // 本地重新上云（删光的意图由那台设备自己的 pendingDeletes 推）。
+        let remoteEmptyButLocalNot = snapshot.servers.isEmpty && !store.servers.isEmpty
+        var skippedRemoteDeletes = 0
 
         let localByID = Dictionary(uniqueKeysWithValues: store.servers.map { ($0.id, $0) })
 
@@ -385,7 +435,15 @@ final class CloudSyncService {
             guard let remoteRecord = snapshot.servers[server.id] else {
                 // 远端没了：同步过（在 lastSynced 里）且本地没改过 = 别处删的。
                 // 没同步过（新机本地数据）或本地改过 = 等推，不删。
-                if lastSynced[key] != nil && dirtyAt[key] == nil {
+                // (第 7/10 轮 H01) 但远端整批为空时不做删除推断（见上）。
+                if remoteEmptyButLocalNot {
+                    if lastSynced[key] != nil && dirtyAt[key] == nil {
+                        skippedRemoteDeletes += 1
+                        // 账目作废：清 lastSynced 让它重新进待推集合，
+                        // 否则推时当已同步跳过，云端永远是空的。
+                        lastSynced.removeValue(forKey: key)
+                    }
+                } else if lastSynced[key] != nil && dirtyAt[key] == nil {
                     store.delete(server)
                     lastSynced.removeValue(forKey: key)
                     // (第 15 轮 N04) 远端删了服务器，集合里关于它的标记也摘掉
@@ -405,17 +463,25 @@ final class CloudSyncService {
                 // 远端更新：整条覆盖（含 lastConnectedAt 等全部字段）。
                 updateServer(server, from: remoteRecord)
                 store.update(server: server)
+                var secretOK = true
                 if let secretRecord = snapshot.secrets[server.id] {
-                    let ok = applySecret(secretRecord, to: server, syncKey: syncKey)
-                    noteSecretDecryptable(ok, serverID: server.id)
-                    if !ok {
+                    secretOK = applySecret(secretRecord, to: server, syncKey: syncKey)
+                    noteSecretDecryptable(secretOK, serverID: server.id)
+                    if !secretOK {
                         undecryptableSecrets += 1
                     }
                 } else {
                     // 云端没有该服务器的密文：没东西可覆盖，摘掉旧标记。
                     noteSecretDecryptable(true, serverID: server.id)
                 }
-                lastSynced[key] = remoteMod
+                // (第 7/10 轮 M04) 密文应用失败不推进 lastSynced：
+                // 推进了下次拉取就当这条已同步，密码永远不再重试应用
+                //（同步密钥后来同步到本机也补不回来）。不推进则下次
+                // 拉取重走本分支重试密文；字段重复覆盖无害。推送侧靠
+                // undecryptable 标记挡住覆盖云端密文，不会反手毁掉它。
+                if secretOK {
+                    lastSynced[key] = remoteMod
+                }
                 applied += 1
             }
         }
@@ -426,17 +492,22 @@ final class CloudSyncService {
             guard !pendingDeletes.contains(key) else { continue }
             let server = serverFromRecord(record)
             store.add(server)
+            var secretOK = true
             if let secretRecord = snapshot.secrets[id] {
-                let ok = applySecret(secretRecord, to: server, syncKey: syncKey)
-                noteSecretDecryptable(ok, serverID: id)
-                if !ok {
+                secretOK = applySecret(secretRecord, to: server, syncKey: syncKey)
+                noteSecretDecryptable(secretOK, serverID: id)
+                if !secretOK {
                     undecryptableSecrets += 1
                 }
             } else {
                 // 云端没有该服务器的密文：没东西可覆盖，摘掉旧标记。
                 noteSecretDecryptable(true, serverID: id)
             }
-            lastSynced[key] = record.modificationDate ?? Date()
+            // (第 7/10 轮 M04) 同更新分支：密文失败不推进 lastSynced，
+            // 服务器先留本地，下次拉取走更新分支重试密文。
+            if secretOK {
+                lastSynced[key] = record.modificationDate ?? Date()
+            }
             added += 1
         }
 
@@ -448,8 +519,17 @@ final class CloudSyncService {
         if removed > 0 { parts.append("删除 \(removed) 台") }
         if keptLocal > 0 { parts.append("\(keptLocal) 台以本地为准") }
         var summary = parts.isEmpty ? "已同步，无变化。" : "已同步，" + parts.joined(separator: "、") + "。"
+        if skippedRemoteDeletes > 0 {
+            summary += "云端为空，未按删除处理本地 \(skippedRemoteDeletes) 台（将重新推送上云）。"
+        }
         if undecryptableSecrets > 0 {
             summary += "\(undecryptableSecrets) 台的密码解不开（同步密钥未同步到本设备），请重新输入密码。"
+        }
+        // (第 7/10 轮 H01) 云端为空跳过删除的已清账进待推集合，
+        // 补一次防抖推把本地重新上云（syncNow 的 pushNow 会先推，
+        // 防抖那次到时无事可推、直接早退）。
+        if skippedRemoteDeletes > 0 {
+            schedulePush()
         }
         return summary
     }
@@ -494,10 +574,18 @@ final class CloudSyncService {
     // MARK: - 推（脏数据 + 待删集合）
 
     /// 推一次：上传脏服务器（含从未同步过的本地服务器）+ 删云端待删记录。
-    /// 成功后清 dirty / pendingDeletes、更新 lastSynced；失败只写提示。
+    /// (第 7/10 轮 H02/H03) 逐条核对 save/delete 结果：只清真正成功的
+    /// 标记，失败的保留 dirty / pendingDeletes 并在 lastMessage 报告，
+    /// 下次同步重试；清 dirty 前比对提交时的时间戳，上传途中又被编辑
+    /// 的标记不清（那次编辑还没上云）；pendingDeletes 只移除本次提交
+    /// 且删除成功的，途中新增的删除不动。整批请求抛错（断网等）时
+    /// 标记原样保留，只写提示。
     func pushNow() async {
         guard isEnabled, !isSyncing else { return }
         guard let store else { return }
+        // (第 7/10 轮 H01) 同 pullNow：推前核对容器标识，账目对不上
+        // 当前容器就重置 lastSynced（本地视为从未同步、全量上云）。
+        reconcileContainerIdentity()
         isSyncing = true
         defer { isSyncing = false }
         do {
@@ -517,11 +605,24 @@ final class CloudSyncService {
             let (syncKey, shared) = try Self.loadOrCreateSyncKey()
             isSyncKeyShared = shared
 
+            // (第 7/10 轮 H03) 提交快照：本次提交的 dirty 时间戳与待删
+            // 集合。上传是异步的，途中用户可能再编辑 / 再删，清账时拿
+            // 快照比对，只清本次提交且未被更新的标记。
+            let submittedDirtyAt: [String: Date?] = Dictionary(
+                uniqueKeysWithValues: toUpload.map { server -> (String, Date?) in
+                    (server.id.uuidString, dirtyAt[server.id.uuidString])
+                })
+            let submittedPendingDeletes = pendingDeletes
+
             // 主线程读本地（SwiftData + Keychain）拼记录；上传放后台。
             var recordsToSave: [CKRecord] = []
             var recordIDsToDelete: [CKRecord.ID] = []
             // (第 14 轮 M02) 本次跳过的密文条数，成功后写进 lastMessage。
             var skippedSecrets = 0
+            var firstFailureMessage: String?
+            // 每台服务器的密文处置，上传后逐条核对结果时用。
+            enum SecretAction { case save, delete, skip, buildFailed }
+            var secretActionByKey: [String: SecretAction] = [:]
             for server in toUpload {
                 recordsToSave.append(record(for: server))
                 let key = server.id.uuidString
@@ -532,54 +633,182 @@ final class CloudSyncService {
                     // 服务器记录。本地 Keychain 里的密码不丢；等同步密钥同步
                     // 到本设备、下次拉取解开后，集合自愈，再推就正常了。
                     skippedSecrets += 1
+                    secretActionByKey[key] = .skip
                     continue
                 }
-                if let secretRecord = try Self.secretRecord(for: server, syncKey: syncKey) {
-                    recordsToSave.append(secretRecord)
-                } else {
-                    // 本地没密码/私钥了：把云端可能残留的密文记录也删掉。
-                    recordIDsToDelete.append(Self.secretRecordID(for: server.id))
+                do {
+                    if let secretRecord = try Self.secretRecord(for: server, syncKey: syncKey) {
+                        recordsToSave.append(secretRecord)
+                        secretActionByKey[key] = .save
+                    } else {
+                        // 本地没密码/私钥了：把云端可能残留的密文记录也删掉。
+                        recordIDsToDelete.append(Self.secretRecordID(for: server.id))
+                        secretActionByKey[key] = .delete
+                    }
+                } catch {
+                    // (第 7/10 轮 H02) 单台密文拼装/加密失败不拖垮整批：
+                    // 服务器记录照推，这台保留 dirty 标记并报告。
+                    secretActionByKey[key] = .buildFailed
+                    if firstFailureMessage == nil {
+                        firstFailureMessage = Self.friendlyMessage(for: error)
+                    }
                 }
             }
-            for idString in pendingDeletes {
+            for idString in submittedPendingDeletes {
                 // 删服务器记录的同时把同服务器的密文记录也删掉。
                 recordIDsToDelete.append(CKRecord.ID(recordName: idString))
                 if let uuid = UUID(uuidString: idString) {
                     recordIDsToDelete.append(Self.secretRecordID(for: uuid))
                 }
             }
+            // 删除清单去重（同一 id 重复提交 CloudKit 可能整批报错）。
+            let uniqueDeleteIDs = Array(Set(recordIDsToDelete))
 
-            let savedRecords = try await Task.detached(priority: .background) {
-                try await Self.uploadChanges(saving: recordsToSave, deleting: recordIDsToDelete)
+            // (第 7/10 轮 L03) 上传前复查开关：拼记录期间用户关了同步
+            // 就不上传，标记原样保留，重开后照常推。
+            guard isEnabled else {
+                lastMessage = "已关闭 iCloud 同步，本次推送未上传。"
+                return
+            }
+
+            let outcome = try await Task.detached(priority: .background) {
+                try await Self.uploadChanges(saving: recordsToSave, deleting: uniqueDeleteIDs)
             }.value
 
-            // 成功：用云端返回的 modificationDate 更新 lastSynced，清 dirty。
-            for record in savedRecords where record.recordType == Self.serverRecordType {
-                let key = record.recordID.recordName
-                lastSynced[key] = record.modificationDate ?? Date()
-                dirtyAt.removeValue(forKey: key)
+            if firstFailureMessage == nil,
+               let error = outcome.saveFailures.values.first ?? outcome.deleteFailures.values.first {
+                firstFailureMessage = Self.friendlyMessage(for: error)
             }
-            // (第 14 轮 M02) 本次成功上传的密文：云端已是本地密钥加密的了，
-            // 摘掉旧标记（只在上传成功后清，上传失败时集合保留，下次还跳过）。
-            for record in savedRecords where record.recordType == Self.secretRecordType {
-                let name = record.recordID.recordName
-                if name.hasPrefix("secret-") {
-                    undecryptableSecretIDs.remove(String(name.dropFirst("secret-".count)))
+
+            // (第 7/10 轮 H02) 逐台核对：服务器记录与密文记录（存或删）
+            // 都成功才算这台推完。服务器记录成功就推进 lastSynced
+            //（云端确已是这份），但密文没成时保留 dirty，下次重试密文。
+            let savedByName: [String: CKRecord] = Dictionary(
+                uniqueKeysWithValues: outcome.savedRecords.map { ($0.recordID.recordName, $0) })
+            var failedUploads = 0
+            var retainedKeys: Set<String> = []
+            for server in toUpload {
+                let key = server.id.uuidString
+                // 上传途中这台被删了：noteLocalDelete 已清账并记进
+                // pendingDeletes，这里不要把 lastSynced/dirty 复活回来。
+                if pendingDeletes.contains(key), !submittedPendingDeletes.contains(key) {
+                    continue
+                }
+                let serverSaved = savedByName[key]?.recordType == Self.serverRecordType
+                let secretOK: Bool
+                switch secretActionByKey[key] ?? .skip {
+                case .save:
+                    secretOK = savedByName["secret-\(key)"]?.recordType == Self.secretRecordType
+                case .delete:
+                    secretOK = outcome.deletedIDs.contains(Self.secretRecordID(for: server.id))
+                case .skip, .buildFailed:
+                    secretOK = false
+                }
+                // 密文被跳过（云端密文解不开）时不推进 lastSynced：
+                // 推进了下次拉取就当已同步，同步密钥后来到本机也再不
+                // 重试应用密文（同 M04）。不推进则下次拉取重走更新分支
+                // 试解；云端密文解不开时 applySecret 不写 Keychain，
+                // 不会拿旧密码覆盖本地。其他密文失败（存/删/加密失败）
+                // 要推进：云端旧密文解得开，不推进的话下次拉取会把旧
+                // 密码写回本地、盖掉刚改的新密码，靠保留的 dirty 重推。
+                if serverSaved, secretActionByKey[key] != .skip, let saved = savedByName[key] {
+                    lastSynced[key] = saved.modificationDate ?? Date()
+                }
+                if secretActionByKey[key] == .save, secretOK {
+                    // (第 14 轮 M02) 密文成功上云：云端已是本地密钥加密
+                    // 的了，摘掉旧标记（失败时保留，下次还跳过/重试）。
+                    undecryptableSecretIDs.remove(key)
+                }
+                if serverSaved, secretOK {
+                    // (第 7/10 轮 H03) 只清未被更新的标记：dirty 时间戳
+                    // 与提交时一致才清；途中又编辑过（时间戳变了或新出现）
+                    // 说明新编辑还没上云，保留标记等下一次推。
+                    if dirtyAt[key] == (submittedDirtyAt[key] ?? nil) {
+                        dirtyAt.removeValue(forKey: key)
+                    } else {
+                        retainedKeys.insert(key)
+                    }
+                } else {
+                    // 失败（含密文被跳过）：保留 dirty 供下次重试；原本
+                    // 没 dirty 的（从未同步、服务器记录已上云但密文没成）
+                    // 补记一条重试标记，否则再没重试触发点。标记时间用
+                    // distantPast 不用现在：它不是一次本地编辑，拿现在
+                    // 的时间会让下次拉取误判“本地更新”而跳过密文重试。
+                    if secretActionByKey[key] != .skip {
+                        failedUploads += 1
+                    }
+                    if dirtyAt[key] == nil {
+                        dirtyAt[key] = .distantPast
+                    }
+                    retainedKeys.insert(key)
                 }
             }
-            UserDefaults.standard.set(Array(undecryptableSecretIDs), forKey: Self.undecryptableSecretsKey)
-            for idString in pendingDeletes {
-                dirtyAt.removeValue(forKey: idString)
+
+            // (第 7/10 轮 H02/H03) 待删逐条核对：服务器与密文两条记录
+            // 都删成功（云端本来就没有也算成功，见 uploadChanges）才
+            // 从 pendingDeletes 移除；只动本次提交的，途中新增的不碰。
+            var failedDeletes = 0
+            for idString in submittedPendingDeletes {
+                let serverDeleted = outcome.deletedIDs.contains(CKRecord.ID(recordName: idString))
+                let secretDeleted: Bool
+                if let uuid = UUID(uuidString: idString) {
+                    secretDeleted = outcome.deletedIDs.contains(Self.secretRecordID(for: uuid))
+                } else {
+                    secretDeleted = true
+                }
+                if serverDeleted, secretDeleted {
+                    pendingDeletes.remove(idString)
+                    // 本地已无此服务器才清账（同 id 本地还在时 dirty 是
+                    // 它的编辑标记，不能顺手清掉）。
+                    if !store.servers.contains(where: { $0.id.uuidString == idString }) {
+                        dirtyAt.removeValue(forKey: idString)
+                        lastSynced.removeValue(forKey: idString)
+                    }
+                } else {
+                    failedDeletes += 1
+                }
             }
-            pendingDeletes.removeAll()
+
             persistDateMap(dirtyAt, key: Self.dirtyAtKey)
             persistDateMap(lastSynced, key: Self.lastSyncedKey)
             UserDefaults.standard.set(Array(pendingDeletes), forKey: Self.pendingDeletesKey)
-            lastSyncAt = Date()
-            lastMessage = "已同步到 iCloud。"
+            UserDefaults.standard.set(Array(undecryptableSecretIDs), forKey: Self.undecryptableSecretsKey)
+
+            if failedUploads == 0, failedDeletes == 0 {
+                lastSyncAt = Date()
+                lastMessage = "已同步到 iCloud。"
+            } else {
+                // (第 7/10 轮 H02) 部分失败要报明且不更新 lastSyncAt：
+                // 标记已保留，下次同步（手动/本地改动/拉取后）重试。
+                var parts: [String] = []
+                if failedUploads > 0 { parts.append("\(failedUploads) 台服务器") }
+                if failedDeletes > 0 { parts.append("\(failedDeletes) 条删除") }
+                var message = "部分同步失败：" + parts.joined(separator: "、")
+                    + "未成功，已保留标记，下次同步重试。"
+                if let firstFailureMessage {
+                    message += "（\(firstFailureMessage)）"
+                }
+                lastMessage = message
+            }
             // (第 14 轮 M02) 跳过的密文要告诉用户：不是没推，是刻意没覆盖。
             if skippedSecrets > 0 {
-                lastMessage = "已同步到 iCloud。\(skippedSecrets) 台的密码因云端已有另一把密钥加密，未覆盖（等同步密钥同步到本设备后再推）。"
+                lastMessage = (lastMessage ?? "")
+                    + "\(skippedSecrets) 台的密码因云端已有另一把密钥加密，未覆盖（等同步密钥同步到本设备后再推）。"
+            }
+
+            // (第 7/10 轮 H03) 上传途中新增的工作（新编辑 / 新删除）的
+            // 防抖推可能已在 isSyncing 守卫处被丢掉，这里补一次。
+            // 本次失败保留的标记不算新增——立刻重试只会 1.5 秒一轮
+            //  hammer CloudKit，等下次同步触发。
+            let hasNewerDirty = dirtyAt.contains { key, date in
+                if retainedKeys.contains(key) { return false }
+                if let submitted = submittedDirtyAt[key] {
+                    return submitted != date
+                }
+                return !submittedPendingDeletes.contains(key)
+            }
+            if hasNewerDirty || !pendingDeletes.subtracting(submittedPendingDeletes).isEmpty {
+                schedulePush()
             }
         } catch {
             lastMessage = Self.friendlyMessage(for: error)
@@ -615,19 +844,37 @@ final class CloudSyncService {
         let database = privateDatabase()
         let serverResults = try await fetchAllPages(database: database, recordType: serverRecordType)
         let secretResults = try await fetchAllPages(database: database, recordType: secretRecordType)
+        // (第 7/10 轮 H01) 单条拉取失败整批作废：以前 try? 把失败的
+        // 记录静默丢掉，集合比对会把“没拉到”误判成“远端已删除”，
+        // 本地跟着删；密文拉失败则会摘掉解不开标记、推进 lastSynced，
+        // 密码再不重试。任一条失败就抛错，pullNow 只写提示、不合入、
+        // 不删本地，下次同步重拉全量。
         var servers: [UUID: CKRecord] = [:]
         for (id, result) in serverResults {
-            if let record = try? result.get(), let uuid = UUID(uuidString: id.recordName) {
+            let record: CKRecord
+            do {
+                record = try result.get()
+            } catch {
+                throw CloudSyncError.iCloudUnavailable(
+                    "远端记录拉取不完整，已取消本次同步，本地数据未改动。（\(friendlyMessage(for: error))）")
+            }
+            if let uuid = UUID(uuidString: id.recordName) {
                 servers[uuid] = record
             }
         }
         var secrets: [UUID: CKRecord] = [:]
         for (id, result) in secretResults {
+            let record: CKRecord
+            do {
+                record = try result.get()
+            } catch {
+                throw CloudSyncError.iCloudUnavailable(
+                    "远端密文拉取不完整，已取消本次同步，本地数据未改动。（\(friendlyMessage(for: error))）")
+            }
             // 密文记录名是 "secret-<uuid>"，剥前缀后才是服务器 id。
             let name = id.recordName
             guard name.hasPrefix("secret-"),
-                  let uuid = UUID(uuidString: String(name.dropFirst("secret-".count))),
-                  let record = try? result.get()
+                  let uuid = UUID(uuidString: String(name.dropFirst("secret-".count)))
             else { continue }
             secrets[uuid] = record
         }
@@ -658,22 +905,60 @@ final class CloudSyncService {
         return all
     }
 
+    /// (第 7/10 轮 H02) 一批上传的逐条结果：调用方据此只清成功标记。
+    /// deletedIDs 只含明确删除成功（或云端本来就没有）的 id；
+    /// modifyRecords 没回报的 id 不算成功，调用方保留标记重试。
+    struct UploadOutcome {
+        var savedRecords: [CKRecord]
+        var saveFailures: [CKRecord.ID: Error]
+        var deleteFailures: [CKRecord.ID: Error]
+        var deletedIDs: Set<CKRecord.ID>
+    }
+
     /// 上传 / 删除一批记录。savePolicy 用 .allKeys：推之前已按 LWW 判定
     /// 本地赢，直接全字段覆盖云端。
+    /// (第 7/10 轮 H02) 以前只取成功保存的记录、deleteResults 整个丢掉，
+    /// 调用方无条件清 dirty/pendingDeletes——单条失败也当全成功，失败
+    /// 的改动/删除再不重试。现在 save/delete 逐条回报成败。
     private nonisolated static func uploadChanges(
         saving recordsToSave: [CKRecord],
         deleting recordIDsToDelete: [CKRecord.ID]
-    ) async throws -> [CKRecord] {
+    ) async throws -> UploadOutcome {
         // modifyRecords(saving:deleting:savePolicy:) async 版返回两个字典
         // 组成的元组（v3 CI 已核实）：saveResults 是 [CKRecord.ID:
         // Result<CKRecord, Error>]，deleteResults 是 [CKRecord.ID:
-        // Result<Void, Error>]；只取成功保存的记录。
+        // Result<Void, Error>]。
         let results = try await privateDatabase().modifyRecords(
             saving: recordsToSave,
             deleting: recordIDsToDelete,
             savePolicy: .allKeys
         )
-        return results.saveResults.values.compactMap { try? $0.get() }
+        var outcome = UploadOutcome(
+            savedRecords: [], saveFailures: [:], deleteFailures: [:], deletedIDs: [])
+        for (id, result) in results.saveResults {
+            switch result {
+            case .success(let record):
+                outcome.savedRecords.append(record)
+            case .failure(let error):
+                outcome.saveFailures[id] = error
+            }
+        }
+        for (id, result) in results.deleteResults {
+            switch result {
+            case .success:
+                outcome.deletedIDs.insert(id)
+            case .failure(let error):
+                // 云端本来就没有这条（unknownItem）：删除目标已达成，
+                // 按成功算。否则删从未上云的服务器 / 不存在的密文记录
+                // 会让 pendingDeletes 永久保留、每次同步都重试失败。
+                if let ckError = error as? CKError, ckError.code == .unknownItem {
+                    outcome.deletedIDs.insert(id)
+                } else {
+                    outcome.deleteFailures[id] = error
+                }
+            }
+        }
+        return outcome
     }
 
     // MARK: - Record 编解码（Server 全部字段，不含密码/私钥明文）

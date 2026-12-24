@@ -59,7 +59,11 @@ public final class SFTPClient {
     /// 解析路径里的 `.` / `~` / 相对路径，返回绝对路径。
     /// 不做本地展开：`~` 是交给服务器解析的（Citadel 的 getRealPath 会展开）。
     func canonicalPath(_ path: String) async throws -> String {
-        try await sftp.getRealPath(atPath: path)
+        do {
+            return try await sftp.getRealPath(atPath: path)
+        } catch {
+            throw Self.mapCitadelError(error, path: path)
+        }
     }
 
     /// 列出目录内容：过滤 `.` / `..`，目录在前、文件在后，
@@ -218,8 +222,8 @@ public final class SFTPClient {
             var mutable = buffer
             let data = mutable.readData(length: mutable.readableBytes) ?? Data()
             try handle.write(contentsOf: data)
-            offset += UInt64(data.count)
-            transferred += Int64(data.count)
+            offset += UInt64(clamping: data.count)
+            transferred += Int64(clamping: data.count)
             if let progress {
                 let transferred = transferred
                 let total = total
@@ -266,7 +270,24 @@ public final class SFTPClient {
         }
         defer { try? handle.close() }
         let attributes = try FileManager.default.attributesOfItem(atPath: localURL.path)
-        let total = Int64((attributes[.size] as? NSNumber)?.int64Value ?? 0)
+        // 本地是文件夹时直接拦：FileHandle 能打开目录、读时才报错，文案还看不懂。
+        guard (attributes[.type] as? FileAttributeType) != .typeDirectory else {
+            throw SFTPError.message("不能上传文件夹：\(localURL.lastPathComponent)（请逐个上传里面的文件）")
+        }
+        let total = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+        // (审计 M1) 覆盖已有文件时保留原权限：上传走临时文件 + rename，
+        // 新文件权限是服务端默认（如 644），原文件若是 600/755 脚本会被改掉。
+        // 先读原属性记下权限位，rename 成功后 setPermissions 恢复。
+        // 目标不存在时 getAttributes 抛错，记 nil（新建文件用默认权限）。
+        // 目标是文件夹时直接拦：rename 覆盖不了目录，fallback 的删旧更不能碰它。
+        var originalPermissions: UInt32?
+        if let existing = try? await sftp.getAttributes(at: remotePath),
+           let permissions = existing.permissions {
+            if permissions & 0o170000 == 0o040000 {
+                throw SFTPError.message("目标已存在同名文件夹，不能覆盖：\(remotePath)")
+            }
+            originalPermissions = permissions & 0o7777
+        }
         // (第 8 轮 M-05) 上传目标是临时文件，不是最终路径：[.write, .create,
         // .truncate] 截的是临时文件，全程不碰原文件；传完再 rename 覆盖。
         // 临时文件与目标同目录（rename 跨目录不一定支持，同目录改名才原子）。
@@ -285,8 +306,8 @@ public final class SFTPClient {
                 var buffer = ByteBufferAllocator().buffer(capacity: chunk.count)
                 buffer.writeBytes(chunk)
                 try await file.write(buffer, at: offset)
-                offset += UInt64(chunk.count)
-                transferred += Int64(chunk.count)
+                offset += UInt64(clamping: chunk.count)
+                transferred += Int64(clamping: chunk.count)
                 if let progress {
                     let transferred = transferred
                     let total = total
@@ -321,11 +342,25 @@ public final class SFTPClient {
                 throw Self.mapCitadelError(error, path: remotePath)
             }
         }
+        // (审计 M1) rename 已覆盖目标，恢复原权限。恢复失败时内容其实已
+        // 上传成功——明确报“已上传但恢复权限失败”，不装作整笔失败、
+        // 也不静默把 600 变成默认权限。重试上传是幂等的。
+        if let originalPermissions {
+            do {
+                try await setPermissions(at: remotePath, to: originalPermissions)
+            } catch {
+                throw SFTPError.message(
+                    "文件已上传，但恢复原权限（\(SFTPEntry.octalString(for: originalPermissions))）失败：\(error.localizedDescription)"
+                )
+            }
+        }
     }
 
     // MARK: - 改名 / 删除
 
     func rename(from oldPath: String, to newPath: String) async throws {
+        // 同路径 rename 无事可做（部分服务端还会报错），直接当成功。
+        guard oldPath != newPath else { return }
         do {
             try await sftp.rename(at: oldPath, to: newPath)
         } catch {
@@ -407,10 +442,9 @@ public final class SFTPClient {
 
     // MARK: - 错误映射
 
-    /// Citadel 错误 → v1 的 SFTPError（调用方文案不变）。
-    /// 只用已确认的 case：`.eof`（Errors.swift / SFTPFile.swift 实读），
-    /// 其余状态码按 `status.message` 原样带出，不猜 `.noSuchFile` /
-    /// `.permissionDenied` 的 case 名（定义文件未读到，v3 CI 核对）。
+    /// Citadel 错误 → v1 的 SFTPError（中文文案）：STATUS 码按 v3 规范
+    /// 映射（1 EOF / 2 无此文件 / 3 权限不足 / 4 失败 / 5 坏包 /
+    /// 6 无连接 / 7 连接丢失 / 8 不支持），见函数内注释。
     static func mapCitadelError(_ error: Error, path: String?) -> SFTPError {
         if let sftpError = error as? SFTPError { return sftpError }
         guard let citadelError = error as? Citadel.SFTPError else {
@@ -418,12 +452,35 @@ public final class SFTPClient {
         }
         switch citadelError {
         case .errorStatus(let status):
-            // SFTPMessage.Status { requestId, errorCode, message, languageTag }。
-            // 错误文案直接用服务器返回的 message，比硬猜 case 名更准。
-            if !status.message.isEmpty {
-                return .message(status.message)
+            // (审计 M02) 按 SFTP v3 STATUS 码映射中文，不再把服务器的英文
+            // message 原样抛给 UI。errorCode 的具体类型（枚举/整数）本机
+            // 无 Citadel 源码可核，用描述串归一化匹配，两种形态都认：
+            // 整数描述是 "2"，枚举描述是 "noSuchFile" 这类 case 名。
+            let code = String(describing: status.errorCode)
+                .lowercased()
+                .filter { $0.isLetter || $0.isNumber }
+            let serverMessage = status.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch code {
+            case "1", "eof":
+                return .eof
+            case "2", "nosuchfile":
+                return path.map { .notFound($0) } ?? .message("没有这个文件或目录")
+            case "3", "permissiondenied":
+                return path.map { .permissionDenied($0) } ?? .message("权限不足")
+            case "5", "badmessage":
+                return .protocolError("服务器返回了无法识别的响应")
+            case "6", "noconnection", "7", "connectionlost":
+                return .disconnected
+            case "8", "opunsupported":
+                return .message("服务器不支持这个操作")
+            default:
+                // 4 FAILURE 与未知码：服务器 message 是唯一线索，带上它；
+                // 没有 message 时至少把码报出来，不只说“操作失败”。
+                if !serverMessage.isEmpty {
+                    return .message("操作失败：\(serverMessage)")
+                }
+                return .message("SFTP 操作失败（状态码 \(status.errorCode)）")
             }
-            return .message("SFTP 操作失败（\(status.errorCode)）")
         case .missingResponse:
             return .timeout
         case .connectionClosed, .fileHandleInvalid, .noResponseTarget:

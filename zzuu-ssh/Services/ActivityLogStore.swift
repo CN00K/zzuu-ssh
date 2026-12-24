@@ -62,12 +62,13 @@ final class ActivityLogStore {
         return loadLocked()[serverID.uuidString] ?? []
     }
 
-    /// 清空一台服务器的记录（详情页暂无入口，留给以后设置页用）。
+    /// 清空一台服务器的记录（删服务器时由 ServerStore 调用，第 6 轮 L5）。
+    /// 本来就没有记录时不重写整份 JSON（也避免坏数据时把空字典写回去）。
     func clear(serverID: UUID) {
         lock.lock()
         defer { lock.unlock() }
         var all = loadLocked()
-        all.removeValue(forKey: serverID.uuidString)
+        guard all.removeValue(forKey: serverID.uuidString) != nil else { return }
         saveLocked(all)
     }
 

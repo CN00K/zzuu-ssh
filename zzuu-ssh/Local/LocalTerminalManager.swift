@@ -21,7 +21,35 @@ public final class LocalTerminalManager: TerminalDataSource {
 
     public let output: AsyncStream<Data>
 
-    public var onExit: ((Int?, String?) -> Void)?
+    /// (第 3 轮 H01) 与远程会话同款：终局结果保存 + 注册时主线程重放，
+    /// 本地 shell 在页面挂 handler 之前退出也不能丢通知。
+    /// 全部读写都在 lock 后面，交付在锁外。
+    public var onExit: ((Int?, String?) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onExit
+        }
+        set {
+            let replay: (handler: (Int?, String?) -> Void, code: Int?, reason: String?)?
+            lock.lock()
+            _onExit = newValue
+            if let newValue, let terminalExit {
+                replay = (newValue, terminalExit.code, terminalExit.reason)
+            } else {
+                replay = nil
+            }
+            lock.unlock()
+            if let replay {
+                Task { @MainActor in
+                    replay.handler(replay.code, replay.reason)
+                }
+            }
+        }
+    }
+    private var _onExit: ((Int?, String?) -> Void)?
+    /// 终局结果（退出码 + 原因）：只落一次，供晚注册的 handler 重放。
+    private var terminalExit: (code: Int?, reason: String?)?
 
     private let continuation: AsyncStream<Data>.Continuation
     private var session: ISHSession?
@@ -71,8 +99,10 @@ public final class LocalTerminalManager: TerminalDataSource {
             self?.continuation.yield(data)
         }
         ishSession.onExit = { [weak self] code in
-            self?.onExit?(code, code == 0 ? nil : "本地 shell 已退出（退出码 \(code)）")
-            self?.finishStream()
+            // (第 3 轮 H01) 走 finishLocal 落终局：handler 还没注册时
+            // 结果先保存，注册当下重放，不再直接调可能为 nil 的 onExit。
+            self?.finishLocal(code: code,
+                              reason: code == 0 ? nil : "本地 shell 已退出（退出码 \(code)）")
         }
         // 中文键盘（必须）：本地 shell 跑在 C.UTF-8 语言环境下（musl 内置，
         // 不用装 locale），否则 bash 的 readline 会把中文当单字节处理。
@@ -124,6 +154,29 @@ public final class LocalTerminalManager: TerminalDataSource {
         // 只关 PTY 会话，不停内核（见 stopRuntime）。
         ishSession?.close()
         finishStream()
+        // (第 3 轮 H01) 主动 close 也落终局（原因 nil）：会话从未启动
+        // 或 shell 已不在路上时，晚注册的 handler 也能收到结束通知。
+        // ishSession.close() 若同步触发 onExit，终局已由那条路落下，
+        // 这里会被只跑一次的守卫挡住，保留真实退出码。
+        finishLocal(code: nil, reason: nil)
+    }
+
+    /// 落终局（只跑一次）：保存结果、关输出流、主线程交付 onExit。
+    private func finishLocal(code: Int?, reason: String?) {
+        lock.lock()
+        guard terminalExit == nil else {
+            lock.unlock()
+            return
+        }
+        terminalExit = (code: code, reason: reason)
+        let handler = _onExit
+        lock.unlock()
+        finishStream()
+        if let handler {
+            Task { @MainActor in
+                handler(code, reason)
+            }
+        }
     }
 
     // MARK: 内部

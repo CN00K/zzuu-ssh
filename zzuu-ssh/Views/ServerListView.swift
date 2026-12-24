@@ -11,6 +11,10 @@ import UniformTypeIdentifiers
 /// 行上收藏星、颜色点、国旗 + 归属地；左滑补齐复制与文件入口；
 /// 更多菜单里做导入导出（明文 JSON / 加密备份）。
 struct ServerListView: View {
+    /// 是否为当前 Tab（第 5 轮 H1）：ContentView 传 selectedTab == 0。
+    /// 切到本地终端 Tab 后列表仍挂载，被遮盖时停仪表盘/卡片轮询。
+    var isActiveTab: Bool = true
+
     @Environment(ServerStore.self) private var store
     @Environment(TerminalSessionStore.self) private var sessionStore
     /// 第 3 轮审计 S-03：锁着时不消费深链（不打开详情页），解锁后再消费。
@@ -96,6 +100,16 @@ struct ServerListView: View {
         if let recent { return recent }
         return store.visibleGroups(searchText: "", sort: .favoriteFirst)
             .first?.servers.first
+    }
+
+    /// 列表是否真正可见（第 5 轮 H1）：终端容器覆盖层（offset 滑上，
+    /// 列表不卸载）、生物锁覆盖、详情页 push、切走 Tab 时都算被遮盖，
+    /// 仪表盘与卡片墙据此停轮询，不在看不见时每 3/10 秒 exec。
+    private var isPollingActive: Bool {
+        isActiveTab
+            && !sessionStore.isContainerPresented
+            && (!lock.isEnabled || lock.isUnlocked)
+            && detailServer == nil
     }
 
     var body: some View {
@@ -627,7 +641,7 @@ struct ServerListView: View {
                 // 预览图服务器卡下方的状态仪表盘：只轮询一台
                 // （dashboardServer），搜索时隐藏免得与结果混在一起。
                 if searchText.isEmpty, let dashboard = dashboardServer {
-                    DashboardSectionView(server: dashboard)
+                    DashboardSectionView(server: dashboard, isActive: isPollingActive)
                         .id(dashboard.id)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
@@ -689,6 +703,7 @@ struct ServerListView: View {
             ForEach(groupedList.flatMap(\.servers)) { server in
                 ServerCardView(
                     server: server,
+                    isActive: isPollingActive,
                     onConnect: { connect(to: server) },
                     onOpenDetail: { detailServer = server }
                 )
@@ -1204,7 +1219,9 @@ struct ServerRowView: View {
                     } label: {
                         Image(systemName: server.isFavorite ? "star.fill" : "star")
                             .font(.caption)
-                            .foregroundStyle(server.isFavorite ? Color.yellow : Color.secondary)
+                            // (第 9 轮 L01) 收藏星用 mistWarning 自适应色，
+                            // 不用 Color.yellow（深色黑玻璃上过亮/对比失衡）。
+                            .foregroundStyle(server.isFavorite ? Color.mistWarning : Color.secondary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(server.isFavorite ? "取消收藏" : "收藏")
@@ -1425,6 +1442,9 @@ struct QuickEntryLabel: View {
 /// 旧服务随视图释放、轮询任务弱持有 self 会自己退出。
 struct DashboardSectionView: View {
     let server: Server
+    /// 列表是否可见（第 5 轮 H1）：被终端容器/锁屏/详情页/其他 Tab
+    /// 遮盖时为 false，停轮询；恢复可见时重起。
+    var isActive: Bool = true
 
     @State private var statusService = ServerStatusService()
     @Environment(\.scenePhase) private var scenePhase
@@ -1443,9 +1463,20 @@ struct DashboardSectionView: View {
             )
         }
         .task {
-            // 后台启动时不轮询，回前台由 onChange 补起（同 ServerCardView H-02）。
-            if scenePhase == .active {
+            // 后台启动时不轮询，回前台由 onChange 补起（同 ServerCardView H-02）；
+            // 被遮盖时也不起（H1），恢复可见由下面 onChange(isActive) 补起。
+            if scenePhase == .active, isActive {
                 statusService.startPolling(server: server, intervalSeconds: 3)
+            }
+        }
+        .onChange(of: isActive) { _, active in
+            // (第 5 轮 H1) 遮盖即停、露面即起；start/stop 幂等。
+            if active {
+                if scenePhase == .active {
+                    statusService.startPolling(server: server, intervalSeconds: 3)
+                }
+            } else {
+                statusService.stopPolling()
             }
         }
         .onChange(of: statusService.status) { _, newStatus in
@@ -1476,7 +1507,8 @@ struct DashboardSectionView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 statusService.stopPolling()
-            } else if phase == .active {
+            } else if phase == .active, isActive {
+                // 回前台但仍被遮盖（容器/锁屏）时不起，等 isActive 变 true。
                 statusService.startPolling(server: server, intervalSeconds: 3)
             }
         }

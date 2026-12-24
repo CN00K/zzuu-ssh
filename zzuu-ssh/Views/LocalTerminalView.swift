@@ -89,7 +89,7 @@ struct LocalTerminalView: View {
                         // 死机。这里给重置入口：删 rootfs，下次启动重装。
                         Button("重置本地环境") { showResetConfirm = true }
                             .buttonStyle(.bordered)
-                            .tint(.red)
+                            .tint(.mistDanger)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .alert("重置本地环境？", isPresented: $showResetConfirm) {
