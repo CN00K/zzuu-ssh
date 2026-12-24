@@ -736,7 +736,7 @@ struct TerminalPageView: View {
     private func terminalToolButton(
         icon: String,
         label: String,
-        color: Color = Color.mistPaperWhiteOnDark.opacity(0.85),
+        color: SwiftUI.Color = SwiftUI.Color.mistPaperWhiteOnDark.opacity(0.85),
         accessibility: String,
         action: @escaping () -> Void
     ) -> some View {
