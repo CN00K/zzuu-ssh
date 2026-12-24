@@ -358,7 +358,7 @@ struct TerminalPageView: View {
                     // 圆跟着图标长大。
                     .frame(minWidth: 48, minHeight: 48)
                     .background(Color.mistAccent, in: Circle())
-                    .shadow(color: Color.black.opacity(0.3), radius: 6, x: 0, y: 3)
+                    .overlay(Circle().strokeBorder(Color.mistHairline, lineWidth: 0.5))
             }
             // 第 5 轮 U-06：悬浮菜单补 label。
             .accessibilityLabel("更多操作")
@@ -376,10 +376,11 @@ struct TerminalPageView: View {
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(Color.terminalBackground, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.mistPaperWhiteOnDark.opacity(0.25), lineWidth: 0.5))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Color.white)
+                .foregroundStyle(Color.mistPaperWhiteOnDark)
                 // 第 5 轮 U-20：填满模式下整页忽略安全区，胶囊离顶 10pt 会被
                 // 灵动岛盖住；填满时至少留 50pt（岛底边约 48pt），安全适配
                 // 模式下安全区本身已留空，保持 10pt。
@@ -558,109 +559,200 @@ struct TerminalPageView: View {
 
     // MARK: - 顶栏
 
+    /// 纸感终端页眉（预览图）：ZZUU-SSH / TERMINAL + 红橙 02、衬线标题、
+    /// 已连接状态行、扁平图标工具栏（图标+小字）、断开红橙描边。
+    /// 铬固定深墨底（terminalBackground），不跟终端主题走——浅色主题下
+    /// 纸白字仍可读（第 5 轮审计 U-01）。
     private var topBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(liveTitle)
-                        .font(.headline)
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                    // U10：测试环境顶栏用蓝色点标识（第 5 轮 U-21：
-                    // 裸 Color.blue 改主题 token，与主题统一）。
-                    if server?.styleName == "testing" {
+        VStack(spacing: 10) {
+            PaperMasthead(label: "ZZUU-SSH / TERMINAL", number: "02", onDark: true)
+            HStack(alignment: .center, spacing: 10) {
+                // 返回列表（会话继续在后台跑，不断开）：只有容器里有
+                // sessionStore 时才有处可回；本地 Tab 没有返回目标，不画。
+                if let store = sessionStore {
+                    Button {
+                        store.isContainerPresented = false
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.title3.weight(.medium))
+                            .foregroundStyle(Color.mistPaperWhiteOnDark)
+                            .frame(width: 32, height: 40)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("返回服务器列表")
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(liveTitle)
+                            .font(.paperSerif(30))
+                            .foregroundStyle(Color.mistPaperWhiteOnDark)
+                            .lineLimit(1)
+                        // U10：测试环境标题旁鼠尾草点标识（固定深底专用色）。
+                        if server?.styleName == "testing" {
+                            Circle()
+                                .fill(Color.mistAccentOnDark)
+                                .frame(width: 8, height: 8)
+                                .accessibilityLabel("测试环境")
+                        }
+                    }
+                    HStack(spacing: 6) {
                         Circle()
-                            // 顶栏固定深底：用深底专用 token（第 9 轮 H02），
-                            // mistAccent 浅色值是石墨黑，深底上看不见。
-                            .fill(Color.mistAccentOnDark)
-                            .frame(width: 8, height: 8)
-                            .accessibilityLabel("测试环境")
+                            .fill(disconnected ? Color.mistPaperRedOrangeOnDark
+                                               : Color.mistAccentOnDark)
+                            .frame(width: 7, height: 7)
+                        Text(statusLineText)
+                            .font(.subheadline)
+                            .foregroundStyle(Color.mistPaperWhiteOnDark.opacity(0.75))
+                            .lineLimit(1)
                     }
                 }
-                if isLocal {
-                    Text("Alpine 3.21")
-                        .font(.caption)
-                        .foregroundColor(.white.opacity(0.6))
-                }
-            }
-            Spacer()
-            // F8 录制开关：录制中变红。
-            Button {
-                toggleRecording()
-            } label: {
-                Image(systemName: isRecording ? "record.circle.fill" : "record.circle")
-                    .foregroundStyle(isRecording ? Color.mistDangerOnDark : Color.white.opacity(0.8))
-            }
-            .accessibilityLabel(isRecording ? "停止录制" : "开始录制终端会话")
-            // F8 录制列表。
-            Button {
-                showRecordings = true
-            } label: {
-                Image(systemName: "play.rectangle.on.rectangle")
-            }
-            .foregroundStyle(Color.white.opacity(0.8))
-            .accessibilityLabel("终端录制列表")
-            // F20 tmux：只远程会话有入口，本地 iSH 不显示。
-            if !isLocal, server != nil {
-                Button {
-                    showTmux = true
+                Spacer()
+                // 预览图右上角三线菜单：收纳 tmux / 会话切换 / 新建 / 粘贴 /
+                // 自定义扩展栏（悬浮 + 菜单里也有同款入口，一个不丢）。
+                Menu {
+                    if !isLocal, server != nil {
+                        Button {
+                            showTmux = true
+                        } label: {
+                            Label("tmux 会话管理", systemImage: "rectangle.stack.badge.plus")
+                        }
+                    }
+                    Button {
+                        bridge.showSessionSwitcher = true
+                    } label: {
+                        Label("会话切换", systemImage: "rectangle.stack")
+                    }
+                    Button {
+                        bridge.showServerPicker = true
+                    } label: {
+                        Label("新建会话", systemImage: "plus.square")
+                    }
+                    Button {
+                        pasteFromClipboard()
+                    } label: {
+                        Label("粘贴", systemImage: "doc.on.clipboard")
+                    }
+                    Button {
+                        bridge.showAccessoryCustomizer = true
+                    } label: {
+                        Label("自定义扩展栏", systemImage: "keyboard")
+                    }
                 } label: {
-                    Image(systemName: "rectangle.stack.badge.plus")
+                    Image(systemName: "line.3.horizontal")
+                        .font(.title3)
+                        .foregroundStyle(Color.mistPaperWhiteOnDark)
+                        .frame(width: 40, height: 40)
                 }
-                .foregroundStyle(Color.white.opacity(0.8))
-                .accessibilityLabel("tmux 会话管理")
+                .accessibilityLabel("终端菜单")
             }
-            // 终端样式：主题 / 预设 / 字体 / 粗体 / 内边距（U23/U24/U25）。
-            Button {
-                showThemePicker = true
-            } label: {
-                Image(systemName: "paintpalette")
-            }
-            .foregroundStyle(Color.white.opacity(0.8))
-            .accessibilityLabel("终端样式：主题、字体、粗体、内边距")
-            // F6 搜索（第 5 轮 U-06：补 label，之前漏了）。
-            Button {
-                showSearchBar.toggle()
-                if !showSearchBar { closeSearch() }
-            } label: {
-                Image(systemName: "magnifyingglass")
-            }
-            .foregroundStyle(Color.white.opacity(0.8))
-            .accessibilityLabel("终端内搜索")
-            // U20 会话切换器（会话仓库未注入时点开会提示未接入）
-            Button {
-                bridge.showSessionSwitcher = true
-            } label: {
-                Image(systemName: "rectangle.stack")
-            }
-            .foregroundStyle(Color.white.opacity(0.8))
-            .accessibilityLabel("会话切换")
-            // U1 全屏
-            Button {
-                settings.isTerminalFullscreen.toggle()
-            } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-            }
-            .foregroundStyle(Color.white.opacity(0.8))
-            .accessibilityLabel(settings.isTerminalFullscreen ? "退出全屏" : "全屏")
-            if isLocal {
-                Button("重启") {
-                    disconnected = false
-                    onRestart?()
+            Rectangle()
+                .fill(Color.mistPaperWhiteOnDark.opacity(0.16))
+                .frame(height: 0.5)
+            HStack(alignment: .top, spacing: 0) {
+                terminalToolButton(
+                    icon: isRecording ? "record.circle.fill" : "record.circle",
+                    label: "录制",
+                    color: isRecording ? Color.mistDangerOnDark
+                                       : Color.mistPaperWhiteOnDark.opacity(0.85),
+                    accessibility: isRecording ? "停止录制" : "开始录制终端会话"
+                ) { toggleRecording() }
+                terminalToolButton(
+                    icon: "play.rectangle.on.rectangle", label: "播放",
+                    accessibility: "终端录制列表"
+                ) { showRecordings = true }
+                terminalToolButton(
+                    icon: "plus.square", label: "新增",
+                    accessibility: "新建会话"
+                ) { bridge.showServerPicker = true }
+                terminalToolButton(
+                    icon: "paintpalette", label: "主题",
+                    accessibility: "终端样式：主题、字体、粗体、内边距"
+                ) { showThemePicker = true }
+                terminalToolButton(
+                    icon: "magnifyingglass", label: "搜索",
+                    accessibility: "终端内搜索"
+                ) {
+                    showSearchBar.toggle()
+                    if !showSearchBar { closeSearch() }
                 }
-                .foregroundStyle(Color.mistAccentOnDark)
-                Button("停止") { disconnectAndClose() }
-                    .foregroundStyle(Color.mistDangerOnDark)
-            } else {
-                Button("断开") { disconnectAndClose() }
-                    .foregroundStyle(Color.mistDangerOnDark)
+                terminalToolButton(
+                    icon: "chevron.left.forwardslash.chevron.right", label: "片段",
+                    accessibility: "代码片段"
+                ) { bridge.showSnippetPicker = true }
+                terminalToolButton(
+                    icon: "arrow.up.left.and.arrow.down.right", label: "全屏",
+                    accessibility: settings.isTerminalFullscreen ? "退出全屏" : "全屏"
+                ) { settings.isTerminalFullscreen.toggle() }
+                if isLocal {
+                    VStack(spacing: 6) {
+                        Button("重启") {
+                            disconnected = false
+                            onRestart?()
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(Color.mistAccentOnDark)
+                        Button("停止") { disconnectAndClose() }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Color.mistPaperRedOrangeOnDark)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(Color.mistPaperRedOrangeOnDark, lineWidth: 1)
+                            )
+                    }
+                } else {
+                    Button("断开") { disconnectAndClose() }
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color.mistPaperRedOrangeOnDark)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Color.mistPaperRedOrangeOnDark, lineWidth: 1)
+                        )
+                        .accessibilityLabel("断开连接")
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        // 第 5 轮审计 U-01：铬固定深底（与 tab 条的 0x0B0B0D 一致），不跟终端
-        // 主题走——浅色主题（mist-light 白底 / “演示”预设）下白字仍可读。
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 10)
         .background(Color.terminalBackground)
+    }
+
+    /// 已连接状态行文案：只写真实信息（本地 Alpine / 远程 user@host:port），
+    /// 不编造 OpenSSH 版本之类拿不到的数据。
+    private var statusLineText: String {
+        if disconnected { return "已断开" }
+        if isLocal { return "已连接 · Alpine 3.21" }
+        if let server {
+            return "已连接 · \(server.username)@\(server.displayAddress)"
+        }
+        return "已连接"
+    }
+
+    /// 工具栏扁平图标钮：图标 + 下方小字（预览图样式）。
+    private func terminalToolButton(
+        icon: String,
+        label: String,
+        color: Color = Color.mistPaperWhiteOnDark.opacity(0.85),
+        accessibility: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.title3)
+                Text(label)
+                    .font(.caption2)
+            }
+            .foregroundStyle(color)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibility)
     }
 
     /// U10：生产环境红色警示条（写明“生产环境”）。
@@ -671,7 +763,7 @@ struct TerminalPageView: View {
                 .font(.caption.weight(.semibold))
             Spacer()
         }
-        .foregroundStyle(Color.white)
+        .foregroundStyle(Color.mistPaperWhiteOnDark)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         // 第 5 轮 U-21：裸 Color.red 改语义色 token。
@@ -701,16 +793,17 @@ struct TerminalPageView: View {
                 .foregroundStyle(Color.mistWarningOnDark)
             Text(text)
                 .font(.caption)
-                .foregroundColor(.white)
+                .foregroundColor(Color.mistPaperWhiteOnDark)
                 .lineLimit(1)
             Spacer()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        // 第 5 轮 U-01：白 6% 底色只在深底上看得见，浅色终端主题下横条
-        // 变成白字写白底；底下再垫一层固定深底，白字成立。
-        .background(Color.white.opacity(0.06))
-        .background(Color.terminalBackground)
+        // 纸感横条：固定深墨卡底 + 发丝线，浅色终端主题下纸白字仍成立。
+        .background(Color(hex: 0x171D18))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color(hex: 0x2A332B)).frame(height: 0.5)
+        }
     }
 
     /// v4：镜像输入开着时的提示条（一直可见，打字前就能看到）。
@@ -720,15 +813,17 @@ struct TerminalPageView: View {
                 .foregroundStyle(Color.mistWarningOnDark)
             Text("镜像输入已开启：输入会同时发到另外 \(targetCount) 个会话")
                 .font(.caption)
-                .foregroundColor(.white)
+                .foregroundColor(Color.mistPaperWhiteOnDark)
                 .lineLimit(1)
             Spacer()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        // 第 5 轮 U-01：同健康横条，警告淡色底下垫固定深底。
-        .background(Color.mistWarningOnDark.opacity(0.15))
-        .background(Color.terminalBackground)
+        .background(Color.mistWarningOnDark.opacity(0.12))
+        .background(Color(hex: 0x171D18))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color(hex: 0x2A332B)).frame(height: 0.5)
+        }
         .accessibilityLabel("镜像输入已开启，输入会同时发到另外 \(targetCount) 个会话")
     }
 
@@ -755,7 +850,7 @@ struct TerminalPageView: View {
         HStack(spacing: 12) {
             Text("已选 \(text.count) 字")
                 .font(.caption)
-                .foregroundColor(.white.opacity(0.8))
+                .foregroundColor(Color.mistPaperWhiteOnDark.opacity(0.8))
                 .lineLimit(1)
             Spacer()
             Button(selectionCopied ? "已复制" : "复制") {
@@ -789,15 +884,16 @@ struct TerminalPageView: View {
                 bridge.selectionText = nil
             } label: {
                 Image(systemName: "xmark")
-                    .foregroundStyle(Color.white.opacity(0.6))
+                    .foregroundStyle(Color.mistPaperWhiteOnDark.opacity(0.6))
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        // 第 5 轮 U-01：同健康横条，白 8% 底色下垫固定深底。
-        .background(Color.white.opacity(0.08))
-        .background(Color.terminalBackground)
+        .background(Color(hex: 0x171D18))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color(hex: 0x2A332B)).frame(height: 0.5)
+        }
     }
 
     /// U28：复制选区时若开着截图匿名化，主机名/用户名先替换成 ***。
@@ -841,14 +937,14 @@ struct TerminalPageView: View {
     private var disconnectedBanner: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "wifi.slash")
-                .foregroundStyle(Color.mistWarningOnDark)
+                .foregroundStyle(Color.mistPaperRedOrangeOnDark)
             VStack(alignment: .leading, spacing: 2) {
                 Text("已断开")
-                    .foregroundColor(.white)
+                    .foregroundColor(Color.mistPaperWhiteOnDark)
                 if let disconnectReason, !disconnectReason.isEmpty {
                     Text(disconnectReason)
                         .font(.caption)
-                        .foregroundColor(.white.opacity(0.75))
+                        .foregroundColor(Color.mistPaperWhiteOnDark.opacity(0.75))
                         .lineLimit(4)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
@@ -869,9 +965,14 @@ struct TerminalPageView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        // 第 5 轮 U-01：同健康横条，白 6% 底色下垫固定深底。
-        .background(Color.white.opacity(0.06))
-        .background(Color.terminalBackground)
+        // 纸感断开横幅：深墨卡底 + 左侧红橙竖线，原因小字保留可选中复制。
+        .background(Color(hex: 0x171D18))
+        .overlay(alignment: .leading) {
+            Rectangle().fill(Color.mistPaperRedOrangeOnDark).frame(width: 3)
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color(hex: 0x2A332B)).frame(height: 0.5)
+        }
     }
 
     // MARK: - F6 搜索
@@ -1253,7 +1354,7 @@ private struct SwiftTermView: UIViewRepresentable {
         view.touchLinkActivation = .tap
         // F6：全部匹配同时高亮，当前匹配走选区颜色。
         view.highlightsAllSearchMatches = true
-        // U4 光标颜色：有自定义色就用它，否则跟前景色（白）。
+        // U4 光标颜色：有自定义色就用它，否则跟前景色（纸白）。
         context.coordinator.applyCursorColor(to: view)
         // U31 键盘外观：深色终端配深色键盘。
         view.keyboardAppearance = context.coordinator.uiKeyboardAppearance()
@@ -1295,7 +1396,7 @@ private final class CustomAccessoryBar: UIInputView {
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 0, height: 44), inputViewStyle: .keyboard)
         allowsSelfSizing = true
-        backgroundColor = UIColor(red: 0x1C / 255, green: 0x1F / 255, blue: 0x28 / 255, alpha: 1)
+        backgroundColor = UIColor(Color.terminalBackground)
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
@@ -1344,14 +1445,15 @@ private final class CustomAccessoryBar: UIInputView {
     private func makeButton(for key: AccessoryKey) -> UIButton {
         let button = UIButton(type: .system)
         var config = UIButton.Configuration.filled()
-        // (第 9 轮 H04) 粘滞高亮是银白底，前景必须反转成近黑：
-        // 以前恒白字，深色模式下银白底白字完全看不见；浅色模式下
-        // 高亮底又是石墨黑、与栏底几乎同色，粘滞状态看不出来。
+        // (第 9 轮 H04) 粘滞高亮是浅鼠尾草底，前景必须反转成深墨：
+        // 恒纸白字压在浅鼠尾草上看不见。非粘滞键纸白字 + 发丝描边 chips。
         config.baseForegroundColor = isStickyHighlighted(for: key)
-            ? UIColor(Color(hex: 0x111113))
-            : .white
+            ? UIColor(Color(hex: 0x101613))
+            : UIColor(Color.mistPaperWhiteOnDark)
         config.background.backgroundColor = stickyHighlight(for: key)
         config.background.cornerRadius = 8
+        config.background.strokeColor = UIColor(Color(hex: 0x2A332B))
+        config.background.strokeWidth = 0.5
         config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
         if let image = key.systemImage {
             config.image = UIImage(systemName: image)
@@ -1400,11 +1502,11 @@ private final class CustomAccessoryBar: UIInputView {
     }
 
     private func stickyHighlight(for key: AccessoryKey) -> UIColor {
-        // 扩展栏底色固定深色，高亮用固定银白（mistAccentOnDark），
-        // 不随系统外观翻转；前景在 makeButton 里配近黑。
+        // 扩展栏底色固定深墨，高亮用固定浅鼠尾草（mistAccentOnDark），
+        // 不随系统外观翻转；前景在 makeButton 里配深墨。非粘滞键深墨卡底。
         isStickyHighlighted(for: key)
             ? UIColor(Color.mistAccentOnDark)
-            : UIColor.white.withAlphaComponent(0.08)
+            : UIColor(Color(hex: 0x171D18))
     }
 }
 
@@ -1587,7 +1689,7 @@ private final class TerminalCoordinator: NSObject, TerminalViewDelegate, UIGestu
         }
     }
 
-    /// U4 光标颜色：有自定义色就用它；否则跟前景色（白）。
+    /// U4 光标颜色：有自定义色就用它；否则跟前景色（纸白）。
     /// SwiftTerm 没有公开的“恢复默认光标色”API（caretColor 的 setter
     /// 会把 cursorColorIsDefault 置 false），所以默认态用前景色近似。
     func applyCursorColor(to view: TerminalView) {

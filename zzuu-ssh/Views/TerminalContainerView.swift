@@ -106,7 +106,7 @@ struct TerminalContainerView: View {
                     .padding(.horizontal, 10)
                     .accessibilityLabel("镜像输入设置")
                 }
-                .background(Color(hex: 0x0B0B0D))
+                .background(Color.terminalBackground)
             }
             GeometryReader { geometry in
                 ZStack {
@@ -175,7 +175,7 @@ struct TerminalContainerView: View {
                 }
             }
         }
-        .background(Color(hex: 0x0B0B0D))
+        .background(Color.terminalBackground)
         .toolbar(settings.isTerminalFullscreen ? .hidden : .visible, for: .tabBar)
         .alert("重新连接失败", isPresented: Binding(
             get: { reconnectError != nil },
@@ -398,17 +398,17 @@ struct TerminalContainerView: View {
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "folder")
-                        .foregroundStyle(Color.white.opacity(0.6))
+                        .foregroundStyle(Color.mistPaperWhiteOnDark.opacity(0.6))
                     Text("本地终端没有 SFTP 面板")
                         .font(.subheadline)
-                        .foregroundStyle(Color.white.opacity(0.6))
+                        .foregroundStyle(Color.mistPaperWhiteOnDark.opacity(0.6))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(width: width, height: height)
         .offset(x: offsetX, y: offsetY)
-        .background(Color(hex: 0x0B0B0D))
+        .background(Color.terminalBackground)
     }
 
     // MARK: - 已断开占位页（恢复出来的 tab、重连失败的 tab）
@@ -420,13 +420,13 @@ struct TerminalContainerView: View {
                 .foregroundStyle(Color.mistWarningOnDark)
             Text(session.title)
                 .font(.headline)
-                .foregroundColor(.white)
+                .foregroundColor(Color.mistPaperWhiteOnDark)
             Text(session.isLocal ? "本地终端未启动" : "已断开")
                 .font(.subheadline)
-                .foregroundColor(.white.opacity(0.6))
+                .foregroundColor(Color.mistPaperWhiteOnDark.opacity(0.6))
             if connectingIDs.contains(session.id) {
                 ProgressView()
-                    .tint(.white)
+                    .tint(Color.mistPaperWhiteOnDark)
                     // 第 5 轮 U-26：占位页转圈补 label。
                     .accessibilityLabel("正在重连")
             } else {
@@ -435,11 +435,11 @@ struct TerminalContainerView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.mistAccentOnDark)
-                .foregroundStyle(Color(hex: 0x111113))  // 固定银白底配近黑字：深底上浅色模式也不能用石墨底+白字
+                .foregroundStyle(Color(hex: 0x101613))  // 固定浅鼠尾草底配深墨字：深底上浅色模式也不能用深鼠尾草底+纸白字
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(hex: 0x0B0B0D))
+        .background(Color.terminalBackground)
     }
 
     private func reconnect(session: TerminalSessionStore.TerminalSession) {
@@ -469,19 +469,19 @@ struct TerminalContainerView: View {
         VStack(spacing: 16) {
             Image(systemName: "terminal")
                 .font(.system(size: 36))
-                .foregroundStyle(Color.white.opacity(0.6))
+                .foregroundStyle(Color.mistPaperWhiteOnDark.opacity(0.6))
             Text("没有打开的会话")
                 .font(.headline)
-                .foregroundColor(.white)
+                .foregroundColor(Color.mistPaperWhiteOnDark)
             Button("返回服务器列表") {
                 sessionStore.isContainerPresented = false
             }
             .buttonStyle(.borderedProminent)
             .tint(.mistAccentOnDark)
-            .foregroundStyle(Color(hex: 0x111113))  // 固定银白底配近黑字：深底上浅色模式也不能用石墨底+白字
+            .foregroundStyle(Color(hex: 0x101613))  // 固定浅鼠尾草底配深墨字：深底上浅色模式也不能用深鼠尾草底+纸白字
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(hex: 0x0B0B0D))
+        .background(Color.terminalBackground)
     }
 
     // MARK: - 页 id：tab id + 数据源身份；数据源换了页才重建

@@ -1,4 +1,4 @@
-//  zzuu-ssh — 锁屏页（v2 安全部分）：无参，黑玻璃银白风格
+//  zzuu-ssh — 锁屏页（v2 安全部分）：无参，纸感风格
 //
 // 接线约定：会话工人在 `BiometricLock.shared.isEnabled && !isUnlocked` 时
 // 把 LockView() 盖在 App 入口上；解锁成功后 isUnlocked 翻 true，入口撤掉本页。
@@ -40,7 +40,7 @@ struct LockView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.mistAccent)
-            .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
+            .foregroundStyle(Color.mistOnAccent)  // 鼠尾草底配对字：浅色纸白字、深色深墨字
             .disabled(lock.isUnlocking)
 
             if lock.isUnlocking {

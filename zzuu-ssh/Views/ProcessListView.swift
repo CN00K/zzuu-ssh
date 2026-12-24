@@ -103,7 +103,7 @@ struct ProcessListView: View {
                         ForEach(containers) { container in
                             HStack(spacing: 10) {
                                 Circle()
-                                    .fill(container.isRunning ? Color.mistSuccess : Color.gray)
+                                    .fill(container.isRunning ? Color.mistSuccess : Color.mistSecondaryText)
                                     .frame(width: 8, height: 8)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(container.name)

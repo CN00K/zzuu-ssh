@@ -131,13 +131,13 @@ enum SyntaxHighlighter {
             let pattern = "\\b(" + language.keywords
                 .map { NSRegularExpression.escapedPattern(for: $0) }
                 .joined(separator: "|") + ")\\b"
-            apply(pattern: pattern, color: UIColor.systemBlue, in: result, fullRange: fullRange)
+            apply(pattern: pattern, color: UIColor(Color.mistAccent), in: result, fullRange: fullRange)
         }
 
-        // JSON：key（冒号前的 "xxx"）染成 systemTeal，值已由字符串规则染过。
+        // JSON：key（冒号前的 "xxx"）染成纸感红橙，值已由字符串规则染过。
         if language == .json {
             apply(pattern: "\"(?:[^\"\\\\]|\\\\.)*\"(?=\\s*:)",
-                  color: UIColor.systemTeal, in: result, fullRange: fullRange)
+                  color: UIColor(Color.mistPaperRedOrange), in: result, fullRange: fullRange)
         }
         return result
     }
@@ -291,7 +291,7 @@ struct SFTPTextEditorView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.mistAccent)
-            .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
+            .foregroundStyle(Color.mistOnAccent)  // 鼠尾草底配对字：浅色纸白字、深色深墨字
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

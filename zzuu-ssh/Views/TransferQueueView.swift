@@ -152,7 +152,7 @@ private struct TransferTaskRow: View {
                     .font(.caption)
                     .buttonStyle(.borderedProminent)
                     .tint(.mistAccent)
-                    .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
+                    .foregroundStyle(Color.mistOnAccent)  // 鼠尾草底配对字：浅色纸白字、深色深墨字
             }
         case .done:
             EmptyView()

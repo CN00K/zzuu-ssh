@@ -82,7 +82,7 @@ enum DistroKind: Equatable {
         case .alibaba: return Color(hex: 0xFF6A00)
         case .tencentOS: return Color(hex: 0x0052D9)
         case .amazon: return Color(hex: 0xFF9900)
-        case .generic: return Color.gray
+        case .generic: return Color.mistSecondaryText
         }
     }
 
@@ -363,7 +363,7 @@ struct ServerStatusView: View {
                           centerText: String, subText: String, footer: String, tint: Color) -> some View {
         VStack(spacing: 8) {
             HStack(spacing: 6) {
-                // 预览图卡头带小图标（CPU 芯片 / 内存条），银白色。
+                // 预览图卡头带小图标（CPU 芯片 / 内存条），鼠尾草色。
                 Image(systemName: icon)
                     .font(.subheadline)
                     .foregroundStyle(Color.mistAccent)
@@ -375,7 +375,7 @@ struct ServerStatusView: View {
             }
             ZStack {
                 Circle()
-                    .stroke(Color.primary.opacity(0.10), lineWidth: 10)
+                    .stroke(Color.mistHairline, lineWidth: 10)
                 if let percent {
                     Circle()
                         .trim(from: 0, to: max(0, min(1, percent / 100)))
@@ -430,12 +430,12 @@ struct ServerStatusView: View {
                     .font(.caption.monospacedDigit())
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color.primary.opacity(0.08), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
+                    .background(Color.mistMutedBackground, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.mistHairline, lineWidth: 0.5))
             }
             ProgressView(value: (status?.diskPercentComputed ?? 0) / 100)
                 .tint(status?.diskPercentComputed == nil
-                      ? Color.gray.opacity(0.4)
+                      ? Color.mistSecondaryText.opacity(0.4)
                       : ringTint(percent: status?.diskPercentComputed ?? 0, base: .mistAccent))
             HStack {
                 Text("系统 (/)")
@@ -466,8 +466,8 @@ struct ServerStatusView: View {
                     .font(.caption)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color.primary.opacity(0.08), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
+                    .background(Color.mistMutedBackground, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.mistHairline, lineWidth: 0.5))
             }
             HStack(spacing: 16) {
                 rateRow(symbol: "arrow.up", text: rateText(status?.netTxBytesPerSec), label: "上行")
@@ -476,7 +476,7 @@ struct ServerStatusView: View {
             }
             SparklineView(
                 series: [history.map(\.netRxBytesPerSec), history.map(\.netTxBytesPerSec)],
-                colors: [.mistAccent, Color.primary.opacity(0.40)]
+                colors: [.mistAccent, Color.mistSecondaryText.opacity(0.55)]
             )
             .frame(height: 72)
         }
@@ -609,8 +609,8 @@ struct ServerStatusView: View {
 }
 
 private extension View {
-    /// 图表子卡底：近黑实色（cardBackground）+ 银白发丝描边，与预览图
-    /// 黑玻璃卡一致；以前 primary 0.045 在黑底上是灰色扁平卡。
+    /// 图表子卡底：纸面实色（cardBackground）+ 发丝线描边，与预览图
+    /// 纸卡一致，扁平无阴影。
     func chartCardBackground() -> some View {
         self.background(
             Color.cardBackground,
@@ -618,7 +618,7 @@ private extension View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
+                .strokeBorder(Color.mistHairline, lineWidth: 0.5)
         )
     }
 }
@@ -638,7 +638,7 @@ struct SparklineView: View {
                     p.move(to: CGPoint(x: 0, y: geo.size.height - 1))
                     p.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height - 1))
                 }
-                .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+                .stroke(Color.mistHairline, lineWidth: 1)
 
                 ForEach(Array(series.enumerated()), id: \.offset) { index, points in
                     let color = index < colors.count ? colors[index] : Color.mistAccent
@@ -710,7 +710,7 @@ struct StatusMeterRow: View {
                     .foregroundStyle(.secondary)
             }
             ProgressView(value: percent ?? 0)
-                .tint(percent == nil ? Color.gray.opacity(0.4) : tint)
+                .tint(percent == nil ? Color.mistSecondaryText.opacity(0.4) : tint)
         }
     }
 }
@@ -746,7 +746,7 @@ struct ServerCardView: View {
                 DistroIconView(snapshot: snapshot, size: 36)
                     .overlay(alignment: .bottomTrailing) {
                         Circle()
-                            .fill(server.lastKnownReachable ? Color.mistSuccess : Color.gray)
+                            .fill(server.lastKnownReachable ? Color.mistSuccess : Color.mistSecondaryText)
                             .frame(width: 9, height: 9)
                             .overlay(Circle().stroke(Color.primary.opacity(0.15), lineWidth: 0.5))
                             .offset(x: 2, y: 2)
@@ -792,7 +792,7 @@ struct ServerCardView: View {
                 Button("连接", action: onConnect)
                     .buttonStyle(.borderedProminent)
                     .tint(.mistAccent)
-                    .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
+                    .foregroundStyle(Color.mistOnAccent)  // 鼠尾草底配对字：浅色纸白字、深色深墨字
                     .controlSize(.small)
                 Button("详情", action: onOpenDetail)
                     .buttonStyle(.bordered)
@@ -883,7 +883,7 @@ struct ServerCardView: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 28, alignment: .leading)
             ProgressView(value: percent ?? 0)
-                .tint(percent == nil ? Color.gray.opacity(0.4) : Color.mistAccent)
+                .tint(percent == nil ? Color.mistSecondaryText.opacity(0.4) : Color.mistAccent)
                 .frame(height: 4)
             Text(text)
                 .font(.caption.monospacedDigit())

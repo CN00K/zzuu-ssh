@@ -259,7 +259,7 @@ struct FilePreviewView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.mistAccent)
-            .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
+            .foregroundStyle(Color.mistOnAccent)  // 鼠尾草底配对字：浅色纸白字、深色深墨字
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -280,7 +280,7 @@ struct FilePreviewView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.mistAccent)
-            .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
+            .foregroundStyle(Color.mistOnAccent)  // 鼠尾草底配对字：浅色纸白字、深色深墨字
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -517,7 +517,8 @@ private struct ZoomableImageView: View {
             .font(.title3)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background(Color.cardBackground, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.mistHairline, lineWidth: 0.5))
             .padding(.bottom, 16)
         }
     }

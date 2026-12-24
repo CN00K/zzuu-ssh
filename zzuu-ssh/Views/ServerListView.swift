@@ -102,6 +102,20 @@ struct ServerListView: View {
             .first?.servers.first
     }
 
+    /// 置顶大卡显示哪台：收藏的第一台优先，没有收藏用最近连接的一台；
+    /// 都没有就不显示大卡（不编造置顶数据）。
+    private var pinnedServer: (server: Server, isFavorite: Bool)? {
+        if let favorite = store.servers.filter(\.isFavorite)
+            .max(by: { ($0.lastConnectedAt ?? .distantPast) < ($1.lastConnectedAt ?? .distantPast) }) {
+            return (favorite, true)
+        }
+        if let recent = store.servers.filter({ $0.lastConnectedAt != nil })
+            .max(by: { ($0.lastConnectedAt ?? .distantPast) < ($1.lastConnectedAt ?? .distantPast) }) {
+            return (recent, false)
+        }
+        return nil
+    }
+
     /// 列表是否真正可见（第 5 轮 H1）：终端容器覆盖层（offset 滑上，
     /// 列表不卸载）、生物锁覆盖、详情页 push、切走 Tab 时都算被遮盖，
     /// 仪表盘与卡片墙据此停轮询，不在看不见时每 3/10 秒 exec。
@@ -172,14 +186,18 @@ struct ServerListView: View {
     /// (第 21 轮) 从 body 抽出：顶部横条区，body 根部类型推断超时。
     /// (第 22 轮) 多语句体需显式 @ViewBuilder：自定义 some View 属性不像
     /// body 那样隐式带 @ViewBuilder，4 条顶层语句推不出返回类型。
-    /// 与预览图对齐的页头：大标题 + 在线副标题 + 圆形添加按钮，
-    /// 「快速连接」小节（5 个圆形快捷入口 + 紧凑快连输入行），
+    /// 纸感页头：编辑式页眉 + 衬线大标题 + 在线副标题 + 置顶大卡，
+    /// 「快速连接」小节（5 个扁平描边圆入口 + 快连输入纸卡），
     /// 整行宽搜索栏，「我的服务器」小节头。列表模式下整块是 List
     /// 的第一行随列表滚动，卡片墙模式下在 ScrollView 顶部。
     @ViewBuilder
     private var headerSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
+            PaperMasthead(label: "ZZUU-SSH / SERVERS", number: "01")
             titleRow
+            if let pinned = pinnedServer {
+                pinnedCard(server: pinned.server, isFavorite: pinned.isFavorite)
+            }
             quickConnectSection
             // 快连成功后留的“是否保存”卡片：终端是滑出来的容器、列表不会
             // disappear，所以不用 alert / onAppear 赌时机——卡片一直钉在
@@ -213,88 +231,135 @@ struct ServerListView: View {
         }
     }
 
-    /// 预览图标题行：「服务器」大标题 + 「N 台在线 · SSH」副标题，
-    /// 右上角圆形 + 按钮（原工具栏添加按钮挪到这里）。
+    /// 预览图标题行：衬线「服务器」大标题 + 「N 台在线 · SSH」副标题，
+    /// 右上角圆形 … 菜单（添加在快速连接第一个入口）。
     private var titleRow: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("服务器")
-                    .font(.largeTitle.bold())
+        HStack(alignment: .lastTextBaseline, spacing: 12) {
+            Text("服务器")
+                .font(.paperSerif(44, weight: .bold))
+                .foregroundStyle(Color.mistPrimaryText)
+            VStack(alignment: .leading, spacing: 3) {
                 Text("\(onlineCount) 台在线 · SSH")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .font(.paperSerif(16, weight: .regular))
+                    .foregroundStyle(Color.mistPrimaryText)
+                Rectangle()
+                    .fill(Color.mistHairline)
+                    .frame(width: 72, height: 0.5)
             }
             Spacer()
-            Button { showAdd = true } label: {
-                Image(systemName: "plus")
-                    .font(.title3.weight(.medium))
+            // 预览图右上角圆形 …：收纳全部功能（卡片墙/设置/导入导出）。
+            Menu {
+                moreMenuItems
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.body.weight(.medium))
                     .foregroundStyle(Color.mistPrimaryText)
                     .frame(width: 44, height: 44)
                     .background(Color.cardBackground, in: Circle())
-                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.20), lineWidth: 0.5))
+                    .overlay(Circle().strokeBorder(Color.mistHairline, lineWidth: 0.5))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("添加服务器")
+            .accessibilityLabel("全部功能")
         }
     }
 
-    /// 预览图「快速连接」小节：标题行（右侧「全部」菜单收纳原工具栏的
-    /// 卡片墙切换 / 设置 / 导入导出）+ 一张卡：5 个圆形快捷入口，
-    /// 下半部是紧凑快连输入行（QuickConnectBar）。
+    /// 置顶大卡（预览图 ZZ 大卡）：只用真实收藏/最近服务器，
+    /// 点箭头圆钮直接连接这台；没有收藏也没有最近连接时不显示。
+    private func pinnedCard(server: Server, isFavorite: Bool) -> some View {
+        HStack(spacing: 16) {
+            Text("ZZ")
+                .font(.system(size: 52, weight: .bold, design: .serif))
+                .italic()
+                .foregroundStyle(Color.mistPrimaryText)
+                .overlay(alignment: .bottomTrailing) {
+                    Circle()
+                        .fill(Color.mistAccent)
+                        .frame(width: 10, height: 10)
+                        .offset(x: 12, y: -4)
+                }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Color.mistPaperRedOrange)
+                        .frame(width: 6, height: 6)
+                    Text(isFavorite ? "置顶 — PINNED" : "最近 — RECENT")
+                        .font(.paperMonoLabel(10))
+                        .tracking(2)
+                        .foregroundStyle(Color.mistSecondaryText)
+                }
+                Text(server.displayTitle)
+                    .font(.paperSerif(26))
+                    .foregroundStyle(Color.mistPrimaryText)
+                    .lineLimit(1)
+                Text("\(server.username)@\(server.displayAddress)")
+                    .font(.system(.subheadline, design: .monospaced))
+                    .foregroundStyle(Color.mistSecondaryText)
+                    .lineLimit(1)
+                Rectangle()
+                    .fill(Color.mistHairline)
+                    .frame(width: 96, height: 0.5)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 8) {
+                Text("FEATURED\nSERVER\n— 001")
+                    .font(.paperMonoLabel(9))
+                    .tracking(1)
+                    .foregroundStyle(Color.mistSecondaryText)
+                    .multilineTextAlignment(.trailing)
+                Button { connect(to: server) } label: {
+                    Image(systemName: "arrow.up.right")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color.mistPrimaryText)
+                        .frame(width: 44, height: 44)
+                        .overlay(Circle().strokeBorder(Color.mistHairline, lineWidth: 0.5))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("连接 \(server.displayTitle)")
+            }
+        }
+        .padding(18)
+        .mistGlassCard()
+    }
+
+    /// 预览图「快速连接」小节：编辑式小节头 + 5 个扁平描边圆入口，
+    /// 下方快连输入行单独一张纸卡（QuickConnectBar）。
     private var quickConnectSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("快速连接")
-                    .font(.headline)
-                Spacer()
+        VStack(alignment: .leading, spacing: 14) {
+            PaperSectionHeader(english: "QUICK CONNECT", chinese: "快速连接") {
+                EmptyView()
+            }
+            // 五个扁平描边圆入口（预览图），不套卡片。
+            HStack(alignment: .top, spacing: 0) {
+                Button { showAdd = true } label: {
+                    QuickEntryLabel(title: "新建连接", systemImage: "plus", highlighted: true)
+                }
+                .buttonStyle(.plain)
+                // 最近连接：切排序为最近连接（不直接连，避免误触就建连；
+                // 排完最近一台就在列表最上面，点行即连）。
+                Button { sortOption = .recent } label: {
+                    QuickEntryLabel(title: "最近连接", systemImage: "clock.arrow.circlepath")
+                }
+                .buttonStyle(.plain)
+                // 密钥：按钮 + navigationDestination，不用 NavigationLink，
+                // 免得 List 行里自动挂一个 disclosure chevron 破坏版式。
+                Button { showKeys = true } label: {
+                    QuickEntryLabel(title: "密钥", systemImage: "key")
+                }
+                .buttonStyle(.plain)
+                Button { showSnippetPicker = true } label: {
+                    QuickEntryLabel(title: "片段", systemImage: "chevron.left.forwardslash.chevron.right")
+                }
+                .buttonStyle(.plain)
                 Menu {
                     moreMenuItems
                 } label: {
-                    HStack(spacing: 2) {
-                        Text("全部")
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    QuickEntryLabel(title: "更多", systemImage: "ellipsis")
                 }
-                .accessibilityLabel("全部功能")
+                .accessibilityLabel("更多功能")
             }
-            VStack(spacing: 12) {
-                HStack(alignment: .top, spacing: 0) {
-                    Button { showAdd = true } label: {
-                        QuickEntryLabel(title: "新建连接 +", systemImage: "terminal", highlighted: true)
-                    }
-                    .buttonStyle(.plain)
-                    // 最近连接：切排序为最近连接（不直接连，避免误触就建连；
-                    // 排完最近一台就在列表最上面，点行即连）。
-                    Button { sortOption = .recent } label: {
-                        QuickEntryLabel(title: "最近连接", systemImage: "clock.arrow.circlepath")
-                    }
-                    .buttonStyle(.plain)
-                    // 密钥：按钮 + navigationDestination，不用 NavigationLink，
-                    // 免得 List 行里自动挂一个 disclosure chevron 破坏版式。
-                    Button { showKeys = true } label: {
-                        QuickEntryLabel(title: "密钥", systemImage: "key")
-                    }
-                    .buttonStyle(.plain)
-                    Button { showSnippetPicker = true } label: {
-                        QuickEntryLabel(title: "片段", systemImage: "chevron.left.forwardslash.chevron.right")
-                    }
-                    .buttonStyle(.plain)
-                    Menu {
-                        moreMenuItems
-                    } label: {
-                        QuickEntryLabel(title: "更多", systemImage: "ellipsis")
-                    }
-                    .accessibilityLabel("更多功能")
-                }
-                Divider()
-                    .overlay(Color.primary.opacity(0.10))
-                QuickConnectBar(onConnect: quickConnect)
-            }
-            .padding(14)
-            .mistGlassCard()
+            // 快连输入行单独一张纸卡（功能不变）。
+            QuickConnectBar(onConnect: quickConnect)
+                .padding(14)
+                .mistGlassCard()
         }
     }
 
@@ -317,21 +382,34 @@ struct ServerListView: View {
 
     /// 预览图「我的服务器」小节头 + 右侧「● N 在线」胶囊。
     private var myServersHeader: some View {
-        HStack {
-            Text("我的服务器")
-                .font(.headline)
-            Spacer()
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(onlineCount > 0 ? Color.mistSuccess : Color.gray)
-                    .frame(width: 7, height: 7)
-                Text("\(onlineCount) 在线")
-                    .font(.caption)
+        PaperSectionHeader(english: "MY SERVERS", chinese: "我的服务器") {
+            HStack(spacing: 10) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(onlineCount > 0 ? Color.mistSuccess : Color.mistSecondaryText)
+                        .frame(width: 7, height: 7)
+                    Text("\(onlineCount) 在线")
+                        .font(.caption)
+                        .foregroundStyle(Color.mistPrimaryText)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.mistAccent.opacity(0.14), in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.mistAccent.opacity(0.45), lineWidth: 0.5))
+                Menu {
+                    moreMenuItems
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("全部")
+                        Image(systemName: "arrow.right")
+                            .font(.caption)
+                            .foregroundStyle(Color.mistPaperRedOrange)
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(Color.mistPrimaryText)
+                }
+                .accessibilityLabel("全部功能")
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.cardBackground, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
         }
     }
 
@@ -553,7 +631,7 @@ struct ServerListView: View {
     /// 列表模式：单 List 滚动——页头第一行、分组行、服务器卡行、
     /// 仪表盘行依次排下，与预览图一页到底的版式一致（以前页头固定在
     /// List 外、一台服务器下方大片空白）。左滑/长按/分组折叠照旧，
-    /// 左滑按钮逐个显式 tint（深色银白全局 tint 会让左滑白底白字）。
+    /// 左滑按钮逐个显式 tint（深色浅鼠尾草全局 tint 会让左滑浅底白字）。
     private var listSection: some View {
         List {
             headerSection
@@ -597,9 +675,9 @@ struct ServerListView: View {
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                // 深色模式全局 tint 是银白，左滑默认拿 tint 当底、
-                                // 白字当前景会全白看不见：逐个显式配色，
-                                // 删除红底、其余深灰底（mistSwipeBackground）。
+                                // 深色全局 tint 是浅鼠尾草，左滑默认拿 tint 当底、
+                                // 白字当前景看不清：逐个显式配色，
+                                // 删除红底、其余深墨绿底（mistSwipeBackground）。
                                 Button("删除", role: .destructive) {
                                     pendingDeleteServer = server
                                 }
@@ -904,8 +982,8 @@ struct ServerListView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(collapsedGroups.contains(group) ? "展开分组" : "折叠分组")
             Text(group.isEmpty ? "未分组" : group)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .font(.paperSerif(16))
+                .foregroundStyle(Color.mistPrimaryText)
             Text("\(count) 台 · 在线 \(onlineCount)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -930,7 +1008,7 @@ struct ServerListView: View {
                 .font(.system(size: 48))
                 .foregroundStyle(.secondary)
             Text("还没有服务器")
-                .font(.headline)
+                .font(.paperSerif(22))
             Text("点右上角 + 添加第一台服务器")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -1178,13 +1256,13 @@ struct ServerRowView: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            // 预览图左侧大圆形系统徽章（56pt）+ 银白描边环；
+            // 预览图左侧系统徽章（56pt）+ 发丝描边环；
             // 状态点做右下角标，不贴卡片边缘。
             DistroIconView(snapshot: snapshot, size: 56)
-                .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 0.5))
+                .overlay(Circle().strokeBorder(Color.mistHairline, lineWidth: 0.5))
                 .overlay(alignment: .bottomTrailing) {
                     Circle()
-                        .fill(server.lastKnownReachable ? Color.mistSuccess : Color.gray)
+                        .fill(server.lastKnownReachable ? Color.mistSuccess : Color.mistSecondaryText)
                         .frame(width: 11, height: 11)
                         .overlay(Circle().stroke(Color.primary.opacity(0.15), lineWidth: 0.5))
                         .offset(x: 2, y: 2)
@@ -1194,7 +1272,7 @@ struct ServerRowView: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(server.displayTitle)
-                        .font(.title3.weight(.semibold))
+                        .font(.paperSerif(20))
                         .lineLimit(1)
                     // 分组标签胶囊（预览图名称旁的“生产”；未分组不显示）。
                     if !server.group.isEmpty {
@@ -1202,8 +1280,8 @@ struct ServerRowView: View {
                             .font(.caption2)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
-                            .background(Color.primary.opacity(0.08), in: Capsule())
-                            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.5))
+                            .background(Color.mistMutedBackground, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.mistHairline, lineWidth: 0.5))
                             .lineLimit(1)
                     }
                     // 颜色标签点（无标签时不占位）。
@@ -1220,7 +1298,7 @@ struct ServerRowView: View {
                         Image(systemName: server.isFavorite ? "star.fill" : "star")
                             .font(.caption)
                             // (第 9 轮 L01) 收藏星用 mistWarning 自适应色，
-                            // 不用 Color.yellow（深色黑玻璃上过亮/对比失衡）。
+                            // 不用 Color.yellow（纸底上过亮/对比失衡）。
                             .foregroundStyle(server.isFavorite ? Color.mistWarning : Color.secondary)
                     }
                     .buttonStyle(.plain)
@@ -1231,6 +1309,7 @@ struct ServerRowView: View {
                     Image(systemName: "terminal")
                         .font(.caption)
                     Text("\(server.username)@\(server.displayAddress)")
+                        .font(.system(.subheadline, design: .monospaced))
                         .lineLimit(1)
                 }
                 .font(.subheadline)
@@ -1238,7 +1317,7 @@ struct ServerRowView: View {
                 // 预览图第三行：绿点 + 在线 · 系统 · 归属地 · 上次连接。
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(server.lastKnownReachable ? Color.mistSuccess : Color.gray)
+                        .fill(server.lastKnownReachable ? Color.mistSuccess : Color.mistSecondaryText)
                         .frame(width: 7, height: 7)
                     Text(statusLineText)
                         .lineLimit(1)
@@ -1255,16 +1334,16 @@ struct ServerRowView: View {
                     .accessibilityLabel("正在连接")
             }
 
-            // 预览图右侧：文件夹按钮装在圆角方形描边框里，最右 chevron。
+            // 预览图右侧：文件夹按钮 + 描边圆 chevron。
             Button(action: onOpenSFTP) {
                 Image(systemName: "folder")
                     .foregroundStyle(Color.mistPrimaryText)
-                    .frame(width: 44, height: 44)
-                    .background(Color.primary.opacity(0.05),
-                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .frame(width: 40, height: 40)
+                    .background(Color.mistMutedBackground,
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.5)
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.mistHairline, lineWidth: 0.5)
                     )
             }
             .buttonStyle(.plain)
@@ -1272,7 +1351,9 @@ struct ServerRowView: View {
 
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.mistPrimaryText)
+                .frame(width: 34, height: 34)
+                .overlay(Circle().strokeBorder(Color.mistHairline, lineWidth: 0.5))
         }
         .padding(14)
         .contentShape(Rectangle())
@@ -1318,7 +1399,7 @@ extension Color {
         case .red: return Color(hex: 0xD64545)
         case .orange: return Color(hex: 0xE08A2E)
         case .green: return Color(hex: 0x3E8E5A)
-        case .blue: return Color.mistAccent
+        case .blue: return Color(hex: 0x3E6B8E)
         case .purple: return Color(hex: 0x8B5FC7)
         }
     }
@@ -1403,8 +1484,8 @@ struct GroupManageSheet: View {
 
 // MARK: - 快捷入口标签（预览图圆形图标 + 下方文字）
 
-/// 「快速连接」卡里的一个快捷入口：52pt 圆圈图标 + 下方小字。
-/// highlighted 的那个（新建连接）描边更亮，与预览图一致。
+/// 「快速连接」的一个快捷入口：56pt 扁平描边圆 + 下方小字。
+/// highlighted 的那个（新建连接）右上角带红橙小点，与预览图一致。
 struct QuickEntryLabel: View {
     let title: String
     let systemImage: String
@@ -1415,14 +1496,18 @@ struct QuickEntryLabel: View {
             Image(systemName: systemImage)
                 .font(.title3)
                 .foregroundStyle(Color.mistPrimaryText)
-                .frame(width: 52, height: 52)
-                .background(Color.primary.opacity(highlighted ? 0.10 : 0.05), in: Circle())
-                .overlay(
-                    Circle().strokeBorder(
-                        Color.primary.opacity(highlighted ? 0.45 : 0.20),
-                        lineWidth: 0.5
-                    )
-                )
+                .frame(width: 56, height: 56)
+                .background(Color.cardBackground, in: Circle())
+                .overlay(Circle().strokeBorder(Color.mistHairline, lineWidth: 0.5))
+                .overlay(alignment: .topTrailing) {
+                    // 预览图「新建连接」圆右上角的红橙小点。
+                    if highlighted {
+                        Circle()
+                            .fill(Color.mistPaperRedOrange)
+                            .frame(width: 10, height: 10)
+                            .offset(x: -2, y: 2)
+                    }
+                }
             Text(title)
                 .font(.caption)
                 .foregroundStyle(Color.mistPrimaryText)
@@ -1451,10 +1536,29 @@ struct DashboardSectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // 多台时标明仪表盘是哪台的（预览图只有一台、没这行）。
-            Text("仪表盘 · \(server.displayTitle)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            // 编辑式小节头（预览图 OVERVIEW / 系统概览 02）；
+            // 多台时标明仪表盘是哪台的，不编造时间范围切换。
+            HStack(alignment: .bottom, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("OVERVIEW")
+                        .font(.paperMonoLabel(10))
+                        .tracking(2)
+                        .foregroundStyle(Color.mistSecondaryText)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("系统概览")
+                            .font(.paperSerif(22))
+                            .foregroundStyle(Color.mistPrimaryText)
+                        Text("02")
+                            .font(.paperMonoLabel(13))
+                            .foregroundStyle(Color.mistPaperRedOrange)
+                    }
+                }
+                Spacer()
+                Text(server.displayTitle)
+                    .font(.caption)
+                    .foregroundStyle(Color.mistSecondaryText)
+                    .lineLimit(1)
+            }
             ServerStatusView(
                 status: statusService.status,
                 history: statusService.history,

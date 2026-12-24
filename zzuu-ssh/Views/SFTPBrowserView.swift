@@ -695,7 +695,7 @@ struct SFTPBrowserView: View {
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(4)
-                        .background(Color.mistDanger, in: Circle())
+                        .background(Color.mistDestructiveBackground, in: Circle())
                         .offset(x: 8, y: -8)
                 }
             }
@@ -769,7 +769,7 @@ struct SFTPBrowserView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.mistAccent)
-            .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
+            .foregroundStyle(Color.mistOnAccent)  // 鼠尾草底配对字：浅色纸白字、深色深墨字
             // (第 12 轮 R12-N11) 落盘失败的重试入口：不重新下载，移留下的那份
             // 临时文件；移成功后清掉错误屏回到列表（失败时 moveDownloadToDocuments
             // 会重写 errorMessage 与 failedMove，入口仍在）。
@@ -805,7 +805,7 @@ struct SFTPBrowserView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.mistAccent)
-            .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
+            .foregroundStyle(Color.mistOnAccent)  // 鼠尾草底配对字：浅色纸白字、深色深墨字
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -839,7 +839,7 @@ struct SFTPBrowserView: View {
                 )
                     .listRowSeparator(.hidden)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        // 左滑显式配色：深色全局 tint 银白会白底白字。
+                        // 左滑显式配色：深色全局 tint 浅鼠尾草会浅底白字。
                         Button("改名") {
                             renamingEntry = entry
                             renameText = entry.name
@@ -966,7 +966,7 @@ struct SFTPBrowserView: View {
         // 第 5 轮 U-24：固定高 52 在大字号下会纵向裁掉 caption 按钮，
         // 改最小高，内容长了栏跟着长高。
         .frame(minHeight: 52)
-        .background(.ultraThinMaterial)
+        .background(Color.cardBackground)
         .overlay(alignment: .top) {
             Divider()
         }
@@ -1007,7 +1007,7 @@ struct SFTPBrowserView: View {
             }
         }
         .frame(minHeight: 52)
-        .background(.ultraThinMaterial)
+        .background(Color.cardBackground)
         .overlay(alignment: .top) {
             Divider()
         }
@@ -2011,7 +2011,7 @@ private struct SFTPGridCell: View {
                 if isSelected {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(Color.mistAccent)
-                        .background(Color.white, in: Circle())
+                        .background(Color.cardBackground, in: Circle())
                 }
             }
             Text(entry.name)

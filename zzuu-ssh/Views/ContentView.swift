@@ -42,6 +42,9 @@ struct ContentView: View {
                     .tag(1)
             }
             .tint(.mistAccent)
+            // 纸感底栏：纸面实色 + 发丝线，不用系统毛玻璃材质。
+            .toolbarBackground(Color.cardBackground, for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
             .onChange(of: deepLink.pendingServerID) { _, id in
                 if id != nil { selectedTab = 0 }
             }

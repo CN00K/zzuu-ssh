@@ -8,7 +8,7 @@
 //  点按进 App：widgetURL，深链 scheme zzuu-ssh（见 WidgetDeepLink），
 //  App 侧接 URL 的入口由协调人接进 zzuu-sshApp.swift 的 onOpenURL。
 //
-//  样式：dsh-go 雾蓝玻璃的深色底（slate #1C1F28 + 雾蓝 #4B67B4），
+//  样式：纸感深墨底（#101613 + 浅鼠尾草 #A9C6A4），
 //  主 App 的 MistGlass 主题文件不在 extension target 里，这里用色值硬编码。
 //
 //  注意：本机无 Swift 工具链，未编译过；AppIntents / WidgetKit 的 API 签名
@@ -169,7 +169,7 @@ private struct ServerStatusWidgetView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(snapshot.reachable ? Color(hex: 0x3FA36B) : Color.gray)
+                            .fill(snapshot.reachable ? Color(hex: 0x5CB98A) : Color(hex: 0xA8B3A8))
                             .frame(width: 8, height: 8)
                             .accessibilityLabel(snapshot.reachable ? "在线" : "离线")
                         Text(snapshot.name)
@@ -207,7 +207,7 @@ private struct ServerStatusWidgetView: View {
                 }
             }
         }
-        .containerBackground(Color(hex: 0x1C1F28), for: .widget)
+        .containerBackground(Color(hex: 0x101613), for: .widget)
     }
 
     /// 一行：标题 + 细进度条 + 百分比；读不到显示“未知”。
@@ -218,7 +218,7 @@ private struct ServerStatusWidgetView: View {
                 .foregroundStyle(.white.opacity(0.8))
                 .frame(width: 28, alignment: .leading)
             ProgressView(value: (percent ?? 0) / 100)
-                .tint(percent == nil ? Color.gray.opacity(0.4) : Color(hex: 0x4B67B4))
+                .tint(percent == nil ? Color(hex: 0xA8B3A8).opacity(0.4) : Color(hex: 0xA9C6A4))
                 .frame(height: 4)
             Text(percent.map { String(format: "%.0f%%", $0) } ?? "未知")
                 .font(.caption.monospacedDigit())
@@ -238,7 +238,7 @@ private struct QuickConnectWidgetView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Image(systemName: "terminal.fill")
                         .font(.title3)
-                        .foregroundStyle(Color(hex: 0x97B1F0))
+                        .foregroundStyle(Color(hex: 0xA9C6A4))
                     Text(snapshot.name)
                         .font(.headline)
                         .foregroundStyle(.white)
@@ -250,10 +250,10 @@ private struct QuickConnectWidgetView: View {
                     Spacer(minLength: 0)
                     Label("连接", systemImage: "bolt.fill")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color(hex: 0x101613))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(Color(hex: 0x4B67B4), in: Capsule())
+                        .background(Color(hex: 0xA9C6A4), in: Capsule())
                 }
                 .widgetURL(WidgetDeepLink.connectServer(id: snapshot.id).url)
             } else {
@@ -261,7 +261,7 @@ private struct QuickConnectWidgetView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Image(systemName: "terminal.fill")
                         .font(.title3)
-                        .foregroundStyle(Color(hex: 0x97B1F0))
+                        .foregroundStyle(Color(hex: 0xA9C6A4))
                     Text(entry.serverGone ? "该服务器已删除或暂无状态" : "还没有服务器")
                         .font(.headline)
                         .foregroundStyle(.white)
@@ -272,14 +272,14 @@ private struct QuickConnectWidgetView: View {
                 }
             }
         }
-        .containerBackground(Color(hex: 0x1C1F28), for: .widget)
+        .containerBackground(Color(hex: 0x101613), for: .widget)
     }
 }
 
 // MARK: - 小组件内用的十六进制颜色（主 App 的 MistGlass 主题不在本 target 里）
 
 private extension Color {
-    /// 例：Color(hex: 0x4B67B4)
+    /// 例：Color(hex: 0xA9C6A4)
     init(hex: UInt32) {
         self.init(
             red: Double((hex >> 16) & 0xFF) / 255,

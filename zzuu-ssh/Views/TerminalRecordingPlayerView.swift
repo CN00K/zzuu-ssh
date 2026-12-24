@@ -94,12 +94,12 @@ struct TerminalRecordingPlayerView: View {
                         ScrollView {
                             Text(displayedText)
                                 .font(.system(size: 13, design: .monospaced))
-                                .foregroundStyle(Color.white)  // 正文在固定深底上，不能用 mistOnAccent（深色模式下是近黑）
+                                .foregroundStyle(Color.mistPaperWhiteOnDark)  // 正文在固定深底上，不能用 mistOnAccent（深色模式下是近黑）
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(12)
                                 .id("end")
                         }
-                        .background(Color(hex: 0x0B0B0D))
+                        .background(Color.terminalBackground)
                         .onChange(of: displayedText) {
                             // 跟随最新输出：每次追加都滚到底。
                             proxy.scrollTo("end", anchor: .bottom)

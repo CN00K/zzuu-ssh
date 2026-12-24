@@ -1,7 +1,7 @@
 //  zzuu-ssh — 终端配色主题 + 样式预设（v3）
 //
 //  主题：背景 / 前景 / 光标 / 选中 / 16 色调色板。
-//  U26：浅色主题必须有白底终端（mist-light / solarized-light 都是白底）。
+//  U26：浅色主题必须有浅底终端（mist-light 暖纸底 / solarized-light 米底）。
 //  U23：样式预设 = 主题 + 字体 + 字号 + 光标打包成一个命名样式，一键切换，
 //  可导出分享（JSON）。
 //  U25：粗体模式与“粗体当亮色”只是设置项（见 AppSettings.terminalBoldMode /
@@ -21,7 +21,7 @@ import UIKit
 struct TerminalTheme: Codable, Equatable, Identifiable {
     var id: String
     var name: String
-    /// true = 浅色主题（U26：浅色必须白底）。
+    /// true = 浅色主题（U26：浅色必须浅底）。
     var isLight: Bool
     var backgroundHex: String
     var foregroundHex: String
@@ -53,15 +53,15 @@ extension Color {
 }
 
 enum TerminalThemeService {
-    /// 内置主题：深色 4 套 + 浅色 2 套（浅色均为白底，U26）。
+    /// 内置主题：深色 4 套 + 浅色 2 套（浅色均为浅底，U26）。
     static let builtins: [TerminalTheme] = [
         TerminalTheme(
-            id: "mist-dark", name: "黑玻璃深色", isLight: false,
-            backgroundHex: "0B0B0D", foregroundHex: "F2F2F5",
-            cursorHex: "E9E9EE", selectionHex: "3A3A40",
-            palette: ["0B0B0D", "A54743", "337250", "936123", "9A9AA3", "7A5EA8",
-                      "8E8E96", "A7A7B0", "5A5A61", "D98A86", "6FA98C", "C49A5C",
-                      "E9E9EE", "A88CC4", "C7C7CF", "F2F2F5"]
+            id: "mist-dark", name: "纸感深色", isLight: false,
+            backgroundHex: "0B0F0C", foregroundHex: "F2F0E9",
+            cursorHex: "A9C6A4", selectionHex: "2F4633",
+            palette: ["0B0F0C", "C96A65", "5CB98A", "D9A45B", "7FA3B8", "A88CC4",
+                      "7FB3A3", "A8B3A8", "5A655E", "E88F89", "8FC7A8", "E3B76B",
+                      "A9C6A4", "BFA6D9", "9CC4B8", "F2F0E9"]
         ),
         TerminalTheme(
             id: "dracula", name: "Dracula", isLight: false,
@@ -88,12 +88,12 @@ enum TerminalThemeService {
                       "83A598", "D3869B", "8EC07C", "EBDBB2"]
         ),
         TerminalTheme(
-            id: "mist-light", name: "银白浅色", isLight: true,
-            backgroundHex: "FFFFFF", foregroundHex: "141416",
-            cursorHex: "1C1C1F", selectionHex: "D8D8DE",
-            palette: ["FFFFFF", "A54743", "337250", "936123", "5A5A61", "7A5EA8",
-                      "6E6E76", "5A5A61", "8A8A92", "C96A65", "4E9A6E", "B98A3E",
-                      "1C1C1F", "6B4E92", "3A3A40", "141416"]
+            id: "mist-light", name: "纸感浅色", isLight: true,
+            backgroundHex: "F7F6F0", foregroundHex: "161B18",
+            cursorHex: "4E6B4A", selectionHex: "DCE3D2",
+            palette: ["F7F6F0", "A54743", "337250", "936123", "3E6B8E", "7A5EA8",
+                      "3E7A6B", "5A655E", "8A948A", "C96A65", "4E9A6E", "B98A3E",
+                      "4E6B4A", "6B4E92", "3E7A6B", "161B18"]
         ),
         TerminalTheme(
             id: "solarized-light", name: "Solarized 浅色", isLight: true,
@@ -105,7 +105,7 @@ enum TerminalThemeService {
         ),
     ]
 
-    /// 按 id 取主题，找不到回落到黑玻璃深色（不 crash、不返回 nil）。
+    /// 按 id 取主题，找不到回落到纸感深色（不 crash、不返回 nil）。
     static func theme(id: String) -> TerminalTheme {
         builtins.first(where: { $0.id == id }) ?? builtins[0]
     }
@@ -157,7 +157,7 @@ final class TerminalStylePresetStore {
         }
     }
 
-    /// 内置预设：默认（黑玻璃深色 + 系统字体 14）与演示（银白浅色白底 + 16 号字）。
+    /// 内置预设：默认（纸感深色 + 系统字体 14）与演示（纸感浅色暖纸底 + 16 号字）。
     static var builtins: [TerminalStylePreset] {
         [
             TerminalStylePreset(

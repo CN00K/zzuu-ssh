@@ -48,7 +48,7 @@ struct SessionTabBar: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color(hex: 0x0B0B0D))
+        .background(Color.terminalBackground)
     }
 
     // MARK: - 单个 tab：标题区点按切换，× 关 tab（两个独立按钮，不嵌套）
@@ -64,7 +64,7 @@ struct SessionTabBar: View {
                     if connectingIDs.contains(session.id) {
                         ProgressView()
                             .scaleEffect(0.6)
-                            .tint(.white)
+                            .tint(Color.mistPaperWhiteOnDark)
                             // 第 5 轮 U-26：行内转圈补 label（旁边没有文字说明）。
                             .accessibilityLabel("正在重连")
                     } else if isDisconnected {
@@ -75,7 +75,7 @@ struct SessionTabBar: View {
                     Text(session.title)
                         .font(.subheadline)
                         .lineLimit(1)
-                        .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.55))
+                        .foregroundStyle(isActive ? Color.mistPaperWhiteOnDark : Color.mistPaperWhiteOnDark.opacity(0.55))
                 }
             }
             .buttonStyle(.plain)
@@ -86,7 +86,7 @@ struct SessionTabBar: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption2)
-                    .foregroundStyle(Color.white.opacity(0.55))
+                    .foregroundStyle(Color.mistPaperWhiteOnDark.opacity(0.55))
                     .padding(4)
             }
             .buttonStyle(.plain)
@@ -96,7 +96,7 @@ struct SessionTabBar: View {
         .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isActive ? Color.white.opacity(0.12) : Color.white.opacity(0.04))
+                .fill(isActive ? Color.mistAccentOnDark.opacity(0.18) : Color.mistPaperWhiteOnDark.opacity(0.04))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)

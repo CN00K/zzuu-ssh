@@ -77,7 +77,7 @@ struct SplitTopBar: View {
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     .fill(index == focusedIndex
                                         ? Color.mistAccentOnDark.opacity(0.25)
-                                        : Color.white.opacity(0.06))
+                                        : Color.mistPaperWhiteOnDark.opacity(0.06))
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -89,7 +89,7 @@ struct SplitTopBar: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(Color.mistPaperWhiteOnDark)
                     .accessibilityLabel("聚焦窗格：\(title)")
                 }
             }
@@ -126,10 +126,10 @@ struct SplitTopBar: View {
             .accessibilityLabel("换一对分屏会话")
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Color.white.opacity(0.85))
+        .foregroundStyle(Color.mistPaperWhiteOnDark.opacity(0.85))
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color(hex: 0x0B0B0D))
+        .background(Color.terminalBackground)
     }
 }
 
@@ -159,7 +159,7 @@ struct SplitDividerHandle: View {
             HStack(spacing: 3) {
                 ForEach(0..<3, id: \.self) { _ in
                     Circle()
-                        .fill(Color.white.opacity(0.7))
+                        .fill(Color.mistPaperWhiteOnDark.opacity(0.7))
                         .frame(width: 3, height: 3)
                 }
             }
@@ -308,7 +308,7 @@ struct SFTPMiniPanelView: View {
             Group {
                 if isLoading {
                     ProgressView()
-                        .tint(.white)
+                        .tint(Color.mistPaperWhiteOnDark)
                         // 第 5 轮 U-26：文件面板转圈补 label。
                         .accessibilityLabel("正在加载")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -318,7 +318,7 @@ struct SFTPMiniPanelView: View {
                             .foregroundStyle(Color.mistWarningOnDark)
                         Text(errorMessage)
                             .font(.caption)
-                            .foregroundStyle(Color.white.opacity(0.6))
+                            .foregroundStyle(Color.mistPaperWhiteOnDark.opacity(0.6))
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 16)
                         Button("重试") {
@@ -331,7 +331,7 @@ struct SFTPMiniPanelView: View {
                 } else if entries.isEmpty {
                     Text("文件夹为空")
                         .font(.subheadline)
-                        .foregroundStyle(Color.white.opacity(0.6))
+                        .foregroundStyle(Color.mistPaperWhiteOnDark.opacity(0.6))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     // List 懒加载：大目录不一次全量进视图层级。
@@ -348,7 +348,7 @@ struct SFTPMiniPanelView: View {
                 }
             }
         }
-        .background(Color(hex: 0x0B0B0D))
+        .background(Color.terminalBackground)
         .task {
             await openAndLoad()
         }
@@ -390,7 +390,7 @@ struct SFTPMiniPanelView: View {
                 .foregroundStyle(Color.mistAccentOnDark)
             Text(server.displayTitle)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.mistPaperWhiteOnDark)
                 .lineLimit(1)
             Spacer()
             if currentPath != "/" {
@@ -421,7 +421,7 @@ struct SFTPMiniPanelView: View {
                 HStack(spacing: 8) {
                     Text(task.fileName)
                         .font(.caption)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.mistPaperWhiteOnDark)
                         .lineLimit(1)
                     Spacer()
                     if let progress = task.progress {
@@ -444,24 +444,24 @@ struct SFTPMiniPanelView: View {
     private func miniRow(_ entry: SFTPEntry) -> some View {
         HStack(spacing: 10) {
             Image(systemName: SFTPFileKind.of(entry: entry).systemImage)
-                .foregroundStyle(entry.isDirectory ? Color.mistAccentOnDark : Color.white.opacity(0.6))
+                .foregroundStyle(entry.isDirectory ? Color.mistAccentOnDark : Color.mistPaperWhiteOnDark.opacity(0.6))
                 .frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.name)
                     .font(.subheadline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.mistPaperWhiteOnDark)
                     .lineLimit(1)
                 if !entry.isDirectory, let size = entry.size {
                     Text(Self.byteFormatter.string(fromByteCount: Int64(size)))
                         .font(.caption)
-                        .foregroundStyle(Color.white.opacity(0.6))
+                        .foregroundStyle(Color.mistPaperWhiteOnDark.opacity(0.6))
                 }
             }
             Spacer()
             if entry.isDirectory {
                 Image(systemName: "chevron.right")
                     .font(.caption)
-                    .foregroundStyle(Color.white.opacity(0.6))
+                    .foregroundStyle(Color.mistPaperWhiteOnDark.opacity(0.6))
             } else {
                 Button("下载") {
                     queue.enqueueDownload(entry: entry)

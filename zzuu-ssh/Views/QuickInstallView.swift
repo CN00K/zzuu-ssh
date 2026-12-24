@@ -108,7 +108,7 @@ struct QuickInstallView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.mistAccent)
-                .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
+                .foregroundStyle(Color.mistOnAccent)  // 鼠尾草底配对字：浅色纸白字、深色深墨字
                 .disabled(isDetecting)
             }
             if let detectError {
@@ -152,7 +152,7 @@ struct QuickInstallView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.mistAccent)
-                .foregroundStyle(Color.mistOnAccent)  // 银白底配近黑字，深色下白字看不见
+                .foregroundStyle(Color.mistOnAccent)  // 鼠尾草底配对字：浅色纸白字、深色深墨字
                 .controlSize(.small)
                 .disabled(isInstalling || packageManager == nil)
             }
